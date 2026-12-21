@@ -2,6 +2,7 @@
 import io
 import os
 import time
+from pathlib import Path
 from unittest.mock import patch
 
 import pandas as pd
@@ -355,3 +356,15 @@ def test_profiler_relationship_uses_seeded_sample(monkeypatch):
     df = pd.DataFrame({"a": range(20_000), "b": range(20_000)})
     profile(df, sample_seed=7)
     assert 7 in calls
+
+
+def test_diff_employees_identity_safe():
+    # End-to-end smoke: _rid identity survives load -> diff, so removing the
+    # first row is one removal with zero cell changes (v2 Phase 1, Task 7).
+    csv_path = Path(__file__).resolve().parents[2] / "sample_data" / "employees.csv"
+    df = load_dataframe(csv_path, "csv")
+    df_after = df.iloc[1:].copy()
+    diff = compute_diff(df, df_after, {"operation": "filter_rows", "columns": []})
+    assert diff.rows_removed == 1
+    assert diff.rows_added == 0
+    assert diff.cells_changed == 0

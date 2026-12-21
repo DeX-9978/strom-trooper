@@ -212,7 +212,7 @@ def execute(
                 df = df_out
                 run_state.save_snapshot(run_id, "current", df)
                 run_state.save_snapshot(run_id, f"post_{step.order}", df)
-                diff = compute_diff(df_before, df, step.model_dump())
+                diff = compute_diff(df_before, df, step.model_dump(), id_col="_rid")
                 _record_script(run_id, step, code, stats, True, diff=diff.model_dump())
             else:
                 step.status = "pending"
@@ -241,7 +241,7 @@ def execute(
         run_state.save_snapshot(run_id, "current", df)
         run_state.save_snapshot(run_id, f"post_{step.order}", df)
 
-        diff = compute_diff(df_before, df, step.model_dump())
+        diff = compute_diff(df_before, df, step.model_dump(), id_col="_rid")
         _record_script(run_id, step, code, stats, True, diff=diff.model_dump())
         run_state.save_workflow(run_id, workflow.model_dump())
         bus.publish_sync(LogEvent(

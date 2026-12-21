@@ -65,5 +65,5 @@ def apply_recipe(recipe_id: str, dataset_id: str):
         except Exception as exc:  # noqa: BLE001
             raise HTTPException(status_code=422, detail=f"Step '{step.get('id')}' failed: {exc}") from exc
         stats_by_step.append({"id": step.get("id"), "operation": step["operation"], "stats": stats})
-    diff = compute_diff(df_before, df, {"operation": "recipe", "columns": []})
+    diff = compute_diff(df_before, df, {"operation": "recipe", "columns": []}, id_col="_rid")
     return {"steps_applied": len(mapping["steps"]), "steps_skipped": skipped, "per_step": stats_by_step, "diff": diff}
