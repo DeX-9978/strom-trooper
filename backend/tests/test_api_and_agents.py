@@ -1,0 +1,698 @@
+"""Tests for the run logger, verification checks, recipes, and the API (TASK-055)."""
+import asyncio
+import io
+import json
+import time
+from unittest.mock import patch
+
+import pandas as pd
+import pytest
+from fastapi.testclient import TestClient
+
+from app.agents.schemas import Finding, Findings, Workflow, WorkflowStep
+from app.agents.verification import deterministic_checks
+from app.core.llm import LLMError
+from app.main import create_app
+from app.services.event_bus import LogEvent, bus
+from app.services.run_logger import RunLogger, read_run_log
+
+
+@pytest.fixture
+def client(tmp_path, monkeypatch):
+    monkeypatch.setenv("DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("LOG_DIR", str(tmp_path / "logs"))
+    from app.core.config import get_settings
+
+    get_settings.cache_clear()
+    app = create_app()
+    with TestClient(app) as c:
+        yield c
+    get_settings.cache_clear()
+
+
+def _workflow(*steps):
+    return Workflow(run_id="r1", steps=[WorkflowStep.model_validate(s) for s in steps])
+
+
+def _step(**overrides):
+    base = {
+        "id": "s1",
+        "order": 1,
+        "operation": "trim_whitespace",
+        "columns": ["name"],
+        "params": {},
+        "description": "Trim whitespace",
+    }
+    base.update(overrides)
+    return base
+
+
+def _wait_for(client, run_id, statuses, timeout=5.0):
+    deadline = time.time() + timeout
+    state = {}
+    while time.time() < deadline:
+        state = client.get(f"/api/runs/{run_id}").json()
+        if state.get("status") in statuses:
+            return state
+        time.sleep(0.05)
+    return state
+
+
+def _wait_settled(client, run_id, timeout=90.0):
+    """Wait until the background stage task has finished and the state is stable.
+
+    ``approved`` is both the transient status set by ``POST /plan/approve`` and
+    the settled status after a re-plan, so polling status alone is ambiguous.
+    """
+    from app.api import routes_runs
+
+    deadline = time.time() + timeout
+    state = {}
+    while time.time() < deadline:
+        state = client.get(f"/api/runs/{run_id}").json()
+        task = routes_runs._tasks.get(run_id)
+        if (task is None or task.done()) and state.get("status") in (
+            "planned", "approved", "done", "failed", "cancelled",
+        ):
+            return state
+        time.sleep(0.05)
+    return state
+
+
+def _approve(client, run_id, attempts=40):
+    """Approve, retrying while the previous background stage is still winding down."""
+    response = None
+    for _ in range(attempts):
+        response = client.post(f"/api/runs/{run_id}/plan/approve")
+        if response.status_code == 200:
+            return response
+        time.sleep(0.1)
+    return response
+
+
+def _start_run(client, findings, workflow, rules="Trim names."):
+    files = {"file": ("t.csv", io.BytesIO(b"name,city\n  a ,NYC\nb,LA\nb,LA\n"), "text/csv")}
+    ds = client.post("/api/datasets/upload", files=files).json()
+    with patch("app.agents.exploration.explore", return_value=findings), \
+         patch("app.agents.planner.plan", return_value=workflow):
+        r = client.post("/api/runs", json={
+            "dataset_id": ds["dataset_id"], "rules_text": rules,
+        })
+        assert r.status_code == 200
+        run_id = r.json()["run_id"]
+        state = _wait_for(client, run_id, ("planned", "failed"))
+    return run_id, state
+
+
+# --- run logger ------------------------------------------------------------
+
+
+def test_run_logger_writes_json_lines(tmp_path, monkeypatch):
+    monkeypatch.setenv("DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("LOG_DIR", str(tmp_path / "logs"))
+    from app.core.config import get_settings
+
+    get_settings.cache_clear()
+    try:
+        async def scenario():
+            logger = RunLogger("rtest")
+            await logger.start()
+            bus.publish_sync(LogEvent(run_id="rtest", agent="exploration", action="start", detail={"k": 1}))
+            await asyncio.sleep(0.05)
+            await logger.stop()
+
+        asyncio.run(scenario())
+        events = read_run_log("rtest", tail=10)
+        assert events, "expected at least one logged event"
+        assert events[0]["agent"] == "exploration"
+        assert events[0]["detail"] == {"k": 1}
+    finally:
+        get_settings.cache_clear()
+
+
+# --- verification checks ---------------------------------------------------
+
+
+def test_deterministic_checks_pass():
+    df = pd.DataFrame({"name": ["a", "b"], "salary": ["100", "200"]})
+    report = deterministic_checks(df, df.copy(), _workflow(_step()))
+    assert all(c["status"] == "pass" for c in report)
+
+
+def test_mark_missing_columns_marks_finding_non_actionable():
+    from app.agents.exploration import _mark_missing_columns
+
+    findings = [
+        Finding(
+            id="f1",
+            category="rule",
+            severity="high",
+            columns=["email"],
+            description="email must be lowercase",
+        ),
+        Finding(
+            id="f2",
+            category="nulls",
+            severity="high",
+            columns=["name"],
+            description="nulls in name",
+        ),
+    ]
+    profile = {"columns": [{"name": "name"}, {"name": "salary"}]}
+    _mark_missing_columns(findings, profile)
+
+    assert findings[0].actionable is False
+    assert "email" in findings[0].note
+    assert findings[1].actionable is True
+
+
+def test_deterministic_checks_fail_on_dupes():
+    df = pd.DataFrame({"name": ["a", "a"]})
+    workflow = _workflow(_step(operation="drop_duplicates", columns=[]))
+    report = deterministic_checks(df, df.copy(), workflow)
+    dup = next(c for c in report if c["id"] == "duplicate_rows")
+    assert dup["status"] == "fail"
+
+
+def test_deterministic_checks_warn_on_dupes_without_dedup_step():
+    df = pd.DataFrame({"name": ["a", "a"]})
+    report = deterministic_checks(df, df.copy(), _workflow(_step()))
+    dup = next(c for c in report if c["id"] == "duplicate_rows")
+    assert dup["status"] == "warn"
+
+
+def test_deterministic_checks_flag_missing_flag_column():
+    df = pd.DataFrame({"salary": ["1", "2"]})
+    workflow = _workflow(_step(
+        operation="flag_outliers", columns=["salary"], params={"flag_column": "salary_outlier"}
+    ))
+    report = deterministic_checks(df, df.copy(), workflow)
+    assert any(c["status"] == "fail" and "salary_outlier" in c["evidence"] for c in report)
+
+
+def test_deterministic_checks_warn_on_small_null_regression():
+    before = pd.DataFrame({"name": ["a"] * 100})
+    after = before.copy()
+    after.loc[:1, "name"] = None  # 2% drift is noise, not data loss
+    report = deterministic_checks(before, after, _workflow(_step()))
+    assert any(c["id"] == "null_regression_name" and c["status"] == "warn" for c in report)
+
+
+def test_deterministic_checks_fail_on_large_null_regression():
+    before = pd.DataFrame({"name": ["a"] * 100})
+    after = before.copy()
+    after.loc[:49, "name"] = None  # 50% drift means a step destroyed data
+    report = deterministic_checks(before, after, _workflow(_step()))
+    assert any(c["id"] == "null_regression_name" and c["status"] == "fail" for c in report)
+
+
+def test_is_null_finding_detects_null_scope():
+    from app.agents.verification import _is_null_finding
+
+    nulls = Finding(
+        id="f1", category="nulls", severity="medium", columns=["salary"],
+        description="missing values in key columns",
+    )
+    domain = Finding(
+        id="f2", category="domain", severity="high", columns=["status"],
+        description="status has 23 distinct values outside the allowed set",
+    )
+    assert _is_null_finding(nulls) is True
+    assert _is_null_finding(domain) is False
+
+
+def test_null_only_failure_ignores_nulls_outside_allowed_set():
+    from app.agents.verification import _null_only_failure
+
+    finding = Finding(
+        id="f1", category="domain", severity="high", columns=["status"],
+        description="status values outside the allowed set",
+    )
+    df = pd.DataFrame({"status": ["active", "inactive", None, None]})
+    code = (
+        "allowed = {'active', 'inactive'}\n"
+        "bad = [v for v in df['status'] if v not in allowed]\n"
+        "print('RESULT: PASS' if not bad else 'RESULT: FAIL ' + str(bad))\n"
+        "df_out = df\n"
+    )
+    with patch("app.agents.verification.run_validation") as run:
+        run.return_value = {"ok": True, "stdout": "RESULT: PASS\n", "stderr": "", "stats": {}}
+        assert _null_only_failure(finding, df, code) is True
+        # The probe frame must have the nulls dropped, not the whole frame.
+        probe = run.call_args.args[0]
+        assert len(probe) == 2
+
+
+def test_null_only_failure_returns_false_when_no_nulls():
+    from app.agents.verification import _null_only_failure
+
+    finding = Finding(
+        id="f1", category="domain", severity="high", columns=["status"],
+        description="status values outside the allowed set",
+    )
+    df = pd.DataFrame({"status": ["active", "bogus"]})
+    with patch("app.agents.verification.run_validation") as run:
+        assert _null_only_failure(finding, df, "print('RESULT: FAIL')\ndf_out = df\n") is False
+        run.assert_not_called()
+
+
+# --- API -------------------------------------------------------------------
+
+
+def test_api_health(client):
+    r = client.get("/api/health")
+    assert r.status_code == 200
+    body = r.json()
+    assert body["status"] == "ok"
+    assert "sandbox_image" in body
+
+
+def test_api_config_lists_operations(client):
+    r = client.get("/api/config")
+    ops = r.json()["operations"]
+    assert len(ops) == 22
+
+
+def test_api_upload_and_preview(client, tmp_path):
+    files = {"file": ("t.csv", io.BytesIO(b"a,b\n1,x\n2,y\n"), "text/csv")}
+    r = client.post("/api/datasets/upload", files=files)
+    assert r.status_code == 200
+    ds = r.json()
+    assert (tmp_path / "data" / "datasets" / f"{ds['dataset_id']}.parquet").exists()
+    assert not (tmp_path / "data" / "uploads").exists()
+    r2 = client.get(f"/api/datasets/{ds['dataset_id']}/preview")
+    assert r2.status_code == 200
+    assert r2.json()["total_rows"] == 2
+
+
+def test_api_preview_rejects_invalid_dataset_id(client):
+    assert client.get("/api/datasets/not-a-valid-id/preview").status_code == 404
+
+
+def test_api_upload_rejects_bad_type(client):
+    files = {"file": ("t.exe", io.BytesIO(b"MZ"), "application/octet-stream")}
+    r = client.post("/api/datasets/upload", files=files)
+    assert r.status_code == 415
+
+
+def test_recipes_zero_llm(client):
+    """Recipe apply must never call the LLM (REQ-020)."""
+    with patch("app.core.llm.complete_text", side_effect=AssertionError("LLM called")):
+        files = {"file": ("t.csv", io.BytesIO(b"name,city\n  a ,NYC\n"), "text/csv")}
+        ds = client.post("/api/datasets/upload", files=files).json()
+        r = client.post("/api/recipes", json={
+            "name": "trim", "steps": [
+                {"id": "s1", "order": 1, "operation": "trim_whitespace", "columns": ["name"], "params": {}}
+            ]})
+        assert r.status_code == 200
+        recipe_id = r.json()["recipe_id"]
+        result = client.post(f"/api/recipes/{recipe_id}/apply/{ds['dataset_id']}")
+        assert result.status_code == 200
+        assert result.json()["steps_applied"] == 1
+
+
+# --- run lifecycle ---------------------------------------------------------
+
+
+def test_create_run_requires_rules(client):
+    files = {"file": ("t.csv", io.BytesIO(b"a\n1\n"), "text/csv")}
+    ds = client.post("/api/datasets/upload", files=files).json()
+    r = client.post("/api/runs", json={"dataset_id": ds["dataset_id"], "rules_text": "  "})
+    assert r.status_code == 422
+
+
+def test_create_run_requires_dataset(client):
+    r = client.post("/api/runs", json={"dataset_id": "nope", "rules_text": "dedupe"})
+    assert r.status_code == 404
+
+
+def test_create_run_reaches_planned(client):
+    findings = Findings(run_id="x", findings=[
+        Finding(id="f1", category="duplicates", severity="high", description="dupes"),
+    ])
+    workflow = _workflow(_step(operation="drop_duplicates", columns=[], addresses=["f1"]))
+    run_id, state = _start_run(client, findings, workflow, "Remove duplicate rows.")
+
+    assert state["status"] == "planned", state.get("error")
+    assert state["workflow"]["steps"][0]["operation"] == "drop_duplicates"
+    assert state["findings"]["findings"][0]["id"] == "f1"
+
+
+def test_get_run_404(client):
+    assert client.get("/api/runs/missing").status_code == 404
+
+
+def test_update_plan_rejects_unaddressed_finding(client):
+    findings = Findings(run_id="x", findings=[
+        Finding(id="f1", category="duplicates", severity="high", description="dupes"),
+    ])
+    workflow = _workflow(_step(operation="drop_duplicates", columns=[], addresses=["f1"]))
+    run_id, _ = _start_run(client, findings, workflow, "Remove duplicate rows.")
+
+    bad = {"workflow": {"run_id": run_id, "steps": [
+        _step(operation="drop_duplicates", columns=[], addresses=[]),
+    ]}}
+    r = client.put(f"/api/runs/{run_id}/plan", json=bad)
+    assert r.status_code == 422
+    assert any("not addressed" in e for e in r.json()["detail"]["errors"])
+
+
+def test_update_plan_accepts_valid_workflow(client):
+    findings = Findings(run_id="x", findings=[
+        Finding(id="f1", category="duplicates", severity="high", description="dupes"),
+    ])
+    workflow = _workflow(_step(operation="drop_duplicates", columns=[], addresses=["f1"]))
+    run_id, _ = _start_run(client, findings, workflow, "Remove duplicate rows.")
+
+    edited = {"workflow": {"run_id": run_id, "steps": [
+        _step(operation="drop_duplicates", columns=[], addresses=["f1"],
+              description="Drop exact duplicate rows"),
+    ]}}
+    r = client.put(f"/api/runs/{run_id}/plan", json=edited)
+    assert r.status_code == 200
+    assert r.json()["workflow"]["steps"][0]["description"] == "Drop exact duplicate rows"
+
+
+def test_plan_chat_requires_message(client):
+    findings = Findings(run_id="x", findings=[])
+    workflow = _workflow(_step())
+    run_id, _ = _start_run(client, findings, workflow)
+    r = client.post(f"/api/runs/{run_id}/plan/chat", json={"message": ""})
+    assert r.status_code == 422
+
+
+def test_plan_chat_revises_workflow(client):
+    findings = Findings(run_id="x", findings=[])
+    workflow = _workflow(_step())
+    run_id, _ = _start_run(client, findings, workflow)
+
+    revised = _workflow(_step(description="Trim whitespace on both sides"))
+    with patch("app.agents.planner.revise", return_value=(revised, "Updated the description.")):
+        r = client.post(f"/api/runs/{run_id}/plan/chat", json={"message": "be clearer"})
+
+    assert r.status_code == 200
+    assert r.json()["reply"] == "Updated the description."
+    assert r.json()["workflow"]["steps"][0]["description"] == "Trim whitespace on both sides"
+
+
+def test_plan_chat_reports_planner_failure_as_conflict(client):
+    findings = Findings(run_id="x", findings=[])
+    workflow = _workflow(_step())
+    run_id, _ = _start_run(client, findings, workflow)
+
+    with patch("app.agents.planner.revise", side_effect=LLMError("coverage lost")):
+        r = client.post(f"/api/runs/{run_id}/plan/chat", json={"message": "drop it"})
+
+    assert r.status_code == 409
+    assert "coverage" in r.json()["detail"]
+
+
+def test_export_report(client):
+    findings = Findings(run_id="x", findings=[])
+    workflow = _workflow(_step())
+    run_id, _ = _start_run(client, findings, workflow)
+
+    r = client.get(f"/api/runs/{run_id}/export/report")
+    assert r.status_code == 200
+    assert json.loads(r.content)["run_id"] == run_id
+
+
+def test_export_unknown_kind(client):
+    findings = Findings(run_id="x", findings=[])
+    workflow = _workflow(_step())
+    run_id, _ = _start_run(client, findings, workflow)
+    assert client.get(f"/api/runs/{run_id}/export/bogus").status_code == 404
+
+
+def test_approve_runs_pipeline_to_done(client):
+    findings = Findings(run_id="x", findings=[
+        Finding(id="f1", category="duplicates", severity="high", description="dupes"),
+    ])
+    workflow = _workflow(_step(operation="drop_duplicates", columns=[], addresses=["f1"]))
+    run_id, state = _start_run(client, findings, workflow, "Remove duplicate rows.")
+    assert state["status"] == "planned"
+
+    from app.agents.schemas import VerificationResult
+
+    passed = VerificationResult(run_id=run_id, passed=True, summary="all good")
+    with patch("app.agents.verification.verify", return_value=passed):
+        r = client.post(f"/api/runs/{run_id}/plan/approve")
+        assert r.status_code == 200
+        state = _wait_for(client, run_id, ("done", "failed"), timeout=90)
+
+    assert state["status"] == "done", state.get("error")
+    assert state["verification"]["passed"] is True
+    assert state["script_count"] == 1
+    assert state["scripts"][0]["operation"] == "drop_duplicates"
+    assert "code" not in state["scripts"][0]
+
+    scripts = client.get(f"/api/runs/{run_id}/scripts").json()["scripts"]
+    assert "apply_operation" in scripts[0]["code"]
+
+    csv = client.get(f"/api/runs/{run_id}/export/csv")
+    assert csv.status_code == 200
+    assert csv.content.decode().count("\n") == 3  # header + 2 unique rows
+
+
+def test_replan_passes_conflicts_to_planner(client):
+    """A verification conflict must reach the planner, not trigger a blind re-plan."""
+    findings = Findings(run_id="x", findings=[
+        Finding(id="f1", category="duplicates", severity="high", description="dupes"),
+    ])
+    workflow = _workflow(_step(operation="drop_duplicates", columns=[], addresses=["f1"]))
+    run_id, state = _start_run(client, findings, workflow, "Remove duplicate rows.")
+    assert state["status"] == "planned"
+
+    from app.agents.schemas import VerificationConflict, VerificationResult
+
+    failed = VerificationResult(
+        run_id=run_id,
+        passed=False,
+        conflicts=[VerificationConflict(
+            finding_id="f1", description="dupes", evidence="2 duplicate rows remain",
+        )],
+        summary="1 finding(s) still unresolved.",
+    )
+    repaired = _workflow(_step(operation="drop_duplicates", columns=[], addresses=["f1"]))
+    with patch("app.agents.verification.verify", return_value=failed), \
+         patch("app.agents.planner.plan", return_value=repaired) as plan_mock:
+        r = client.post(f"/api/runs/{run_id}/plan/approve")
+        assert r.status_code == 200
+        state = _wait_settled(client, run_id)
+
+    assert state["status"] == "approved", state.get("error")
+    assert state["replan_count"] == 1
+    assert state["workflow"]["version"] == 2
+    kwargs = plan_mock.call_args.kwargs
+    assert kwargs["conflicts"][0]["finding_id"] == "f1"
+    assert kwargs["previous"] is not None
+    assert kwargs["previous"].steps[0].operation == "drop_duplicates"
+
+
+def test_replan_executes_from_curated_snapshot(client):
+    """Round 2 must continue from round 1's curated output, not the raw upload."""
+    findings = Findings(run_id="x", findings=[
+        Finding(id="f1", category="duplicates", severity="high", description="dupes"),
+    ])
+    workflow = _workflow(_step(operation="drop_duplicates", columns=[], addresses=["f1"]))
+    run_id, state = _start_run(client, findings, workflow, "Remove duplicate rows.")
+    assert state["status"] == "planned"
+
+    from app.agents import stormtrooper
+    from app.agents.schemas import VerificationConflict, VerificationResult
+
+    failed = VerificationResult(
+        run_id=run_id,
+        passed=False,
+        conflicts=[VerificationConflict(finding_id="f1", description="dupes")],
+        summary="1 finding(s) still unresolved.",
+    )
+    repaired = _workflow(_step(operation="drop_duplicates", columns=[], addresses=["f1"]))
+    with patch("app.agents.verification.verify", return_value=failed), \
+         patch("app.agents.planner.plan", return_value=repaired):
+        assert _approve(client, run_id).status_code == 200
+        state = _wait_settled(client, run_id)
+    assert state["status"] == "approved"
+    assert state["replan_count"] == 1
+
+    real_execute = stormtrooper.execute
+    snapshots = []
+
+    def spy(run_id_, workflow_, profile_, start_snapshot="original"):
+        snapshots.append(start_snapshot)
+        return real_execute(run_id_, workflow_, profile_, start_snapshot=start_snapshot)
+
+    passed = VerificationResult(run_id=run_id, passed=True, summary="All findings verified as resolved.")
+    with patch("app.agents.stormtrooper.execute", side_effect=spy), \
+         patch("app.agents.verification.verify", return_value=passed):
+        assert _approve(client, run_id).status_code == 200
+        state = _wait_for(client, run_id, ("done", "failed"), timeout=90)
+
+    assert snapshots == ["current"]
+    assert state["status"] == "done"
+
+
+def test_replan_exhausted_marks_done_with_error(client):
+    findings = Findings(run_id="x", findings=[
+        Finding(id="f1", category="duplicates", severity="high", description="dupes"),
+    ])
+    workflow = _workflow(_step(operation="drop_duplicates", columns=[], addresses=["f1"]))
+    run_id, state = _start_run(client, findings, workflow, "Remove duplicate rows.")
+    assert state["status"] == "planned"
+
+    from app.agents.orchestrator import MAX_REPLANS
+    from app.agents.schemas import VerificationConflict, VerificationResult
+
+    failed = VerificationResult(
+        run_id=run_id,
+        passed=False,
+        conflicts=[VerificationConflict(finding_id="f1", description="dupes")],
+        summary="1 finding(s) still unresolved.",
+    )
+    with patch("app.agents.verification.verify", return_value=failed), \
+         patch("app.agents.planner.plan", return_value=workflow):
+        # Each approval re-executes and re-verifies; the loop stops once the
+        # re-plan budget is spent and the run is closed out with an error.
+        for _ in range(MAX_REPLANS + 1):
+            assert _approve(client, run_id).status_code == 200
+            state = _wait_settled(client, run_id)
+            if state["status"] not in ("planned", "approved"):
+                break
+
+    assert state["status"] == "done"
+    assert state["replan_count"] == MAX_REPLANS
+    assert "re-plan" in (state.get("error") or "")
+
+
+# --- cancellation ----------------------------------------------------------
+
+
+def test_cancel_unknown_run_returns_404(client):
+    assert client.post("/api/runs/nope/cancel").status_code == 404
+
+
+def test_cancel_done_run_returns_409(client):
+    from app.agents import orchestrator
+    from app.services import run_state
+
+    findings = Findings(run_id="x", findings=[])
+    workflow = _workflow(_step())
+    run_id, _ = _start_run(client, findings, workflow)
+    state = run_state.load_state(run_id)
+    state["status"] = "done"
+    run_state.save_state(run_id, state)
+
+    r = client.post(f"/api/runs/{run_id}/cancel")
+    assert r.status_code == 409
+    assert orchestrator.load(run_id)["status"] == "done"
+
+
+def test_cancel_during_execute_stops_remaining_steps(client):
+    findings = Findings(run_id="x", findings=[
+        Finding(id="f1", category="duplicates", severity="high", description="dupes"),
+    ])
+    workflow = _workflow(
+        _step(id="s1", order=1, operation="drop_duplicates", columns=[], addresses=["f1"]),
+        _step(id="s2", order=2, operation="trim_whitespace", columns=["name"], addresses=[]),
+    )
+    run_id, state = _start_run(client, findings, workflow, "Remove duplicate rows.")
+    assert state["status"] == "planned"
+
+    calls = []
+
+    def fake_run_script(df, code, timeout=None):
+        calls.append(code)
+        if len(calls) == 1:
+            assert client.post(f"/api/runs/{run_id}/cancel").status_code == 200
+        return df.copy(), {"rows": len(df)}, {}
+
+    with patch("app.agents.stormtrooper.run_script", side_effect=fake_run_script), \
+         patch("app.agents.verification.verify") as verify_mock:
+        assert _approve(client, run_id).status_code == 200
+        state = _wait_settled(client, run_id)
+
+    assert state["status"] == "cancelled"
+    assert len(calls) == 1
+    verify_mock.assert_not_called()
+    steps = {s["id"]: s for s in state["workflow"]["steps"]}
+    assert steps["s1"]["status"] == "done"
+    assert steps["s2"]["status"] == "pending"
+
+
+def test_cancel_during_explore_skips_plan(client):
+    from app.agents import orchestrator
+
+    files = {"file": ("t.csv", io.BytesIO(b"name\n a \n"), "text/csv")}
+    ds = client.post("/api/datasets/upload", files=files).json()
+    findings = Findings(run_id="x", findings=[])
+
+    def explore_then_cancel(run_id, profile, rules, df):
+        orchestrator.cancel(run_id)
+        return findings
+
+    with patch("app.agents.exploration.explore", side_effect=explore_then_cancel), \
+         patch("app.agents.planner.plan") as plan_mock:
+        r = client.post("/api/runs", json={
+            "dataset_id": ds["dataset_id"], "rules_text": "Trim names.",
+        })
+        assert r.status_code == 200
+        run_id = r.json()["run_id"]
+        state = _wait_settled(client, run_id)
+
+    assert state["status"] == "cancelled"
+    plan_mock.assert_not_called()
+
+
+def test_cancelled_run_rejects_mutations(client):
+    findings = Findings(run_id="x", findings=[
+        Finding(id="f1", category="duplicates", severity="high", description="dupes"),
+    ])
+    workflow = _workflow(_step(operation="drop_duplicates", columns=[], addresses=["f1"]))
+    run_id, state = _start_run(client, findings, workflow, "Remove duplicate rows.")
+    assert state["status"] == "planned"
+
+    r = client.post(f"/api/runs/{run_id}/cancel")
+    assert r.status_code == 200
+    assert r.json()["status"] == "cancelled"
+
+    assert client.post(f"/api/runs/{run_id}/plan").status_code == 409
+    assert client.put(
+        f"/api/runs/{run_id}/plan", json={"workflow": workflow.model_dump()}
+    ).status_code == 409
+    assert client.post(
+        f"/api/runs/{run_id}/plan/chat", json={"message": "change it"}
+    ).status_code == 409
+    assert client.post(f"/api/runs/{run_id}/plan/approve").status_code == 409
+    assert client.post(f"/api/runs/{run_id}/execute").status_code == 409
+    assert client.post(f"/api/runs/{run_id}/verify").status_code == 409
+    # Cancelling again is a no-op, not an error.
+    assert client.post(f"/api/runs/{run_id}/cancel").status_code == 200
+
+
+def test_fail_does_not_overwrite_cancelled(client):
+    from app.agents import orchestrator
+
+    findings = Findings(run_id="x", findings=[])
+    workflow = _workflow(_step())
+    run_id, _ = _start_run(client, findings, workflow)
+
+    orchestrator.cancel(run_id)
+    orchestrator.fail(run_id, "boom")
+    state = orchestrator.load(run_id)
+    assert state["status"] == "cancelled"
+    assert state["error"] == "Cancelled by user"
+
+
+def test_stale_worker_save_does_not_overwrite_cancel(client):
+    from app.agents import orchestrator
+
+    findings = Findings(run_id="x", findings=[])
+    workflow = _workflow(_step())
+    run_id, _ = _start_run(client, findings, workflow)
+
+    stale = orchestrator.load(run_id)
+    stale["status"] = "executing"
+    orchestrator.cancel(run_id)
+    orchestrator._save(stale)
+    state = orchestrator.load(run_id)
+    assert state["status"] == "cancelled"

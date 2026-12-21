@@ -1,0 +1,506 @@
+"""Verification Agent: prove the findings are resolved (REQ-009).
+
+Three layers, cheapest first:
+
+1. Deterministic checks on the server-held snapshots (row counts, duplicates,
+   null regressions, flag columns).
+2. One sandbox script per finding, written by the LLM, that prints
+   ``RESULT: PASS`` or ``RESULT: FAIL``. This is the layer that actually proves
+   the curation worked, because it runs against the real data.
+3. An LLM semantic review of the redacted final profile, as a warning only.
+
+Any finding whose check fails becomes a conflict, which sends the run back to the
+planner.
+"""
+from __future__ import annotations
+
+import json
+from typing import Any, Optional
+
+import pandas as pd
+
+from app.agents.schemas import (
+    Finding,
+    Findings,
+    VerificationConflict,
+    VerificationResult,
+    Workflow,
+)
+from app.core.llm import LLMError, complete_text, extract_json
+from app.services.event_bus import LogEvent, bus
+from app.services.redaction import (
+    DATA_BLOCK_RULE,
+    Pseudonymizer,
+    data_block,
+    redact_for_llm,
+    sanitize_for_prompt,
+)
+from app.services.scripts import run_validation
+
+MAX_CHECK_SCRIPTS = 12
+
+CHECK_PROMPT = """You are the Verification Agent in a data-curation pipeline.
+
+For each finding below, write a short pandas script that checks whether the finding
+is resolved in the CURATED dataset. The script runs in a sandbox with a DataFrame
+named `df` (all columns are pandas string dtype, missing values are None). Only
+pandas and numpy are available.
+
+The script MUST:
+- end with `df_out = df`
+- print exactly one line starting with `RESULT: PASS` or `RESULT: FAIL`
+- print a short reason after the verdict, e.g. `RESULT: PASS 0 nulls remain`
+
+Be strict but fair: check the specific condition the finding describes, not the
+whole dataset. If a column no longer exists because the workflow dropped it, that
+counts as PASS when the finding was about that column's content.
+
+IMPORTANT - a finding is resolved when the dataset matches the finding's INTENDED
+END STATE, which is not always "the condition is gone". Read the finding's
+description and rule reference carefully:
+- If the finding says a condition must be fixed (nulls filled, duplicates removed,
+  casing normalized), PASS only when the condition is gone.
+- If the finding says a condition must be PRESERVED (for example "leave nulls in
+  notes as-is", "do not drop rows with unknown region"), PASS when the condition is
+  still present and unchanged. Do not fail it for remaining nulls.
+- If the finding is about a value being outside an allowed set, PASS when every
+  non-null value is inside the set. A null, NaN, None, or empty string is a null,
+  NOT a violation, unless the finding explicitly names nulls or empty strings.
+  Filter them out before comparing against the allowed set.
+
+{data_block_rule}
+
+Output STRICT JSON only:
+{{"checks": [{{"finding_id": "F-001", "code": "print(...)\\ndf_out = df"}}]}}
+"""
+
+REVIEW_PROMPT = """You are the Verification Agent performing a final semantic review.
+
+Given the confirmed findings and the profile of the curated dataset, decide whether
+the curation plausibly resolved them. Judge only what is observable: nulls,
+duplicates, numeric/date parseability, structural consistency.
+
+If redaction is active, dataset values may appear as pseudonyms like VAL_123456 or
+[REDACTED]. These are placeholders for real values, not data errors - do not fail a
+check merely because a value is a pseudonym.
+
+{data_block_rule}
+
+Output STRICT JSON only:
+{{"status": "pass|warn|fail", "message": "...", "evidence": "..."}}
+"""
+
+EXPLAIN_PROMPT = """You are the Verification Agent explaining a failed verification to
+the user in plain, simple English.
+
+You receive the user's curation rules, the workflow steps that were executed, and the
+verification failures (checks that failed). Explain:
+1. WHY verification failed - what is still wrong with the data, in plain words a
+   non-technical user can follow. Do not mention code, JSON, or internal ids.
+2. WHAT the user can do about it - concrete suggested corrections. If the user's own
+   rules contradict each other (for example "fill nulls with N/A" vs "status must be
+   one of Open/Closed"), say so and suggest which rule to change. If a step simply
+   did not fix the data, suggest how to change the plan.
+
+{data_block_rule}
+
+Output STRICT JSON only:
+{{
+  "explanation": "two or three plain-English sentences on why verification failed",
+  "suggestions": ["short plain-English suggested correction", "..."]
+}}
+"""
+
+
+def _redaction_mode() -> str:
+    from app.core.config import get_settings
+
+    return get_settings().data_redaction
+
+
+def _numeric(series: pd.Series) -> pd.Series:
+    cleaned = series.astype("string").str.replace(r"[$,€£]|\b(usd|eur|gbp)\b", "", regex=True)
+    return pd.to_numeric(cleaned.str.strip(), errors="coerce")
+
+
+def deterministic_checks(
+    df_original: pd.DataFrame,
+    df_final: pd.DataFrame,
+    workflow: Workflow,
+) -> list[dict[str, Any]]:
+    """Checks computed on the host from snapshots - no LLM, no sandbox."""
+    checks: list[dict[str, Any]] = []
+
+    delta = len(df_final) - len(df_original)
+    checks.append({
+        "id": "row_count",
+        "status": "pass" if abs(delta) <= max(1, int(len(df_original) * 0.5)) else "warn",
+        "message": "Row count vs original",
+        "evidence": f"{len(df_original)} -> {len(df_final)} rows",
+    })
+
+    dup_count = int(df_final.duplicated().sum())
+    has_dedup = any(s.operation == "drop_duplicates" for s in workflow.steps)
+    checks.append({
+        "id": "duplicate_rows",
+        "status": "pass" if dup_count == 0 else ("fail" if has_dedup else "warn"),
+        "message": "Exact duplicate rows in curated dataset",
+        "evidence": f"{dup_count} duplicate rows remain",
+    })
+
+    for step in workflow.steps:
+        if not step.operation.startswith("flag_"):
+            continue
+        flag_col = (step.params or {}).get("flag_column") or (
+            f"{step.columns[0]}_outlier" if step.columns else "?"
+        )
+        if flag_col not in df_final.columns:
+            checks.append({
+                "id": f"flag_{step.id}",
+                "status": "fail",
+                "message": "Flag column present",
+                "evidence": f"flag column '{flag_col}' missing",
+            })
+
+    for col in df_original.columns:
+        if col not in df_final.columns:
+            continue
+        before = float(df_original[col].isna().mean())
+        after = float(df_final[col].isna().mean())
+        if after > before + 0.01:
+            # A small drift is noise; a large jump means a step destroyed data.
+            severe = after - before > 0.10
+            checks.append({
+                "id": f"null_regression_{col}",
+                "status": "fail" if severe else "warn",
+                "message": f"'{col}' gained nulls",
+                "evidence": f"null ratio {before:.2%} -> {after:.2%}",
+            })
+    return checks
+
+
+def _finding_blocks(findings: list[Finding]) -> str:
+    blocks = []
+    for finding in findings:
+        blocks.append(data_block(
+            f"{finding.id} [{finding.category}/{finding.severity}] "
+            f"columns={finding.columns}\n"
+            f"description: {finding.description}\n"
+            f"evidence: {finding.evidence}"
+        ))
+    return "\n".join(blocks)
+
+
+def _parse_verdict(output: str) -> tuple[bool, str]:
+    """Read the last RESULT: line from a check script's stdout."""
+    verdict = False
+    reason = ""
+    for line in output.splitlines():
+        stripped = line.strip()
+        if stripped.upper().startswith("RESULT:"):
+            rest = stripped[len("RESULT:"):].strip()
+            verdict = rest.upper().startswith("PASS")
+            reason = rest[len("PASS"):].strip() if verdict else rest[len("FAIL"):].strip()
+    return verdict, reason
+
+
+_NULL_WORDS = ("null", "missing", "empty", "blank", "nan", "absent")
+
+
+def _is_null_finding(finding: Finding) -> bool:
+    """True when the finding is explicitly about nulls, so nulls are in scope."""
+    text = f"{finding.category} {finding.description}".lower()
+    return any(word in text for word in _NULL_WORDS)
+
+
+def _null_only_failure(finding: Finding, df_final: pd.DataFrame, code: str) -> bool:
+    """True when a check fails only because of nulls, which are not violations.
+
+    Check scripts are LLM-authored and sometimes compare a column against an
+    allowed set without filtering nulls first. Re-running the same script on a
+    frame with the finding's nulls removed tells us whether nulls were the sole
+    cause of the failure.
+    """
+    cols = [c for c in finding.columns if c in df_final.columns]
+    probe = df_final.dropna(subset=cols) if cols else df_final.dropna()
+    if probe.empty or len(probe) == len(df_final):
+        return False
+    outcome = run_validation(probe, code)
+    return _parse_verdict(outcome["stdout"] or outcome["stderr"])[0]
+
+
+def _run_finding_checks(
+    run_id: str,
+    findings: list[Finding],
+    df_final: pd.DataFrame,
+    rules: str = "",
+) -> tuple[list[dict[str, Any]], list[VerificationConflict]]:
+    """Ask the LLM for one check script per finding, run them, collect conflicts."""
+    if not findings:
+        return [], []
+
+    parts = ["Findings to verify:"]
+    parts.append(_finding_blocks(findings))
+    if rules.strip():
+        parts.append("")
+        parts.append("User curation rules (the master rule for this session):")
+        parts.append(data_block(sanitize_for_prompt(rules, max_len=4000)))
+    user = "\n".join(parts)
+    try:
+        raw = complete_text(
+            CHECK_PROMPT.format(data_block_rule=DATA_BLOCK_RULE), user, temperature=0.0
+        )
+        payload = extract_json(raw)
+    except LLMError as exc:
+        bus.publish_sync(LogEvent(
+            run_id=run_id, agent="verification", action="check_scripts_failed", level="warn",
+            detail={"error": str(exc)},
+        ))
+        return [], []
+
+    scripts = {
+        str(item.get("finding_id")): str(item.get("code") or "")
+        for item in payload.get("checks", [])
+        if isinstance(item, dict) and item.get("finding_id")
+    }
+
+    checks: list[dict[str, Any]] = []
+    conflicts: list[VerificationConflict] = []
+    for finding in findings[:MAX_CHECK_SCRIPTS]:
+        if not finding.actionable:
+            # Nothing in the workflow can resolve this; surface it as advice
+            # instead of a conflict so it never blocks completion.
+            checks.append({
+                "id": finding.id,
+                "status": "warn",
+                "message": finding.description,
+                "evidence": finding.note or "not fixable by the workflow",
+            })
+            continue
+        code = scripts.get(finding.id, "").strip()
+        if not code:
+            checks.append({
+                "id": finding.id,
+                "status": "warn",
+                "message": finding.description,
+                "evidence": "no check script was produced",
+            })
+            continue
+        if "df_out" not in code:
+            code += "\ndf_out = df\n"
+        outcome = run_validation(df_final, code)
+        output = outcome["stdout"] or outcome["stderr"]
+        passed, reason = _parse_verdict(output)
+        if not passed and not _is_null_finding(finding) and _null_only_failure(
+            finding, df_final, code
+        ):
+            passed = True
+            reason = f"{reason or 'failed'} (only nulls were outside the expected set)"
+        checks.append({
+            "id": finding.id,
+            "status": "pass" if passed else "fail",
+            "message": finding.description,
+            "evidence": (reason or output.strip())[:500],
+        })
+        if not passed:
+            conflicts.append(VerificationConflict(
+                finding_id=finding.id,
+                description=finding.description,
+                evidence=(reason or output.strip())[:500],
+            ))
+        bus.publish_sync(LogEvent(
+            run_id=run_id, agent="verification", action="finding_checked",
+            level="info" if passed else "warn",
+            detail={"finding_id": finding.id, "passed": passed},
+        ))
+    return checks, conflicts
+
+
+def _semantic_review(
+    run_id: str,
+    findings: list[Finding],
+    profile_final: dict[str, Any],
+) -> dict[str, Any]:
+    mode = _redaction_mode()
+    pseudo = Pseudonymizer()
+    col_blocks = []
+    for col in profile_final.get("columns", []):
+        samples = [
+            redact_for_llm(sanitize_for_prompt(str(s)), mode, pseudo)
+            for s in col.get("sample_values", [])[:3]
+        ]
+        col_blocks.append(data_block(
+            f"{col['name']}: kind={col['inferred_kind']}, "
+            f"null_ratio={col['null_ratio']}, samples={samples}"
+        ))
+    user = "\n".join([
+        "Confirmed findings:",
+        _finding_blocks(findings),
+        "",
+        "Curated dataset column profiles:",
+        *col_blocks,
+    ])
+    try:
+        raw = complete_text(
+            REVIEW_PROMPT.format(data_block_rule=DATA_BLOCK_RULE), user, temperature=0.1
+        )
+        payload = extract_json(raw)
+        status = payload.get("status", "warn")
+        if status not in ("pass", "warn", "fail"):
+            status = "warn"
+        return {
+            "id": "semantic_review",
+            "status": status,
+            "message": str(payload.get("message", ""))[:500],
+            "evidence": str(payload.get("evidence", ""))[:500],
+        }
+    except LLMError as exc:
+        bus.publish_sync(LogEvent(
+            run_id=run_id, agent="verification", action="review_unavailable", level="warn",
+            detail={"error": str(exc)},
+        ))
+        return {
+            "id": "semantic_review",
+            "status": "warn",
+            "message": f"LLM review unavailable: {exc}",
+            "evidence": "",
+        }
+
+
+def _explain_failure(
+    run_id: str,
+    workflow: Workflow,
+    conflicts: list[VerificationConflict],
+    rules: str,
+    checks: Optional[list[dict[str, Any]]] = None,
+) -> tuple[str, list[str]]:
+    """Plain-language explanation of a failed verification plus suggested fixes."""
+    conflict_lines = [
+        f"- {c.finding_id}: {c.description}" + (f" (observed: {c.evidence})" if c.evidence else "")
+        for c in conflicts
+    ]
+    for check in checks or []:
+        if check.get("status") != "fail":
+            continue
+        line = f"- {check.get('id', 'check')}: {check.get('message', '')}"
+        if check.get("evidence"):
+            line += f" (observed: {check['evidence']})"
+        conflict_lines.append(line)
+    if not conflict_lines:
+        return "", []
+    step_lines = [
+        f"{s.order}. {s.description or s.operation} (operation: {s.operation})"
+        for s in sorted(workflow.steps, key=lambda s: s.order)
+    ]
+    user = "\n".join([
+        "User curation rules:",
+        data_block(sanitize_for_prompt(rules, max_len=4000)) if rules else "(none)",
+        "",
+        "Workflow steps that were executed:",
+        data_block("\n".join(step_lines) or "(none)"),
+        "",
+        f"Verification failures ({len(conflict_lines)}):",
+        data_block("\n".join(conflict_lines)),
+    ])
+    try:
+        raw = complete_text(
+            EXPLAIN_PROMPT.format(data_block_rule=DATA_BLOCK_RULE), user, temperature=0.2
+        )
+        payload = extract_json(raw)
+        explanation = str(payload.get("explanation", "")).strip()[:1500]
+        raw_suggestions = payload.get("suggestions") or []
+        if isinstance(raw_suggestions, str):
+            raw_suggestions = [raw_suggestions]
+        suggestions = [
+            str(item).strip()[:400]
+            for item in raw_suggestions
+            if isinstance(item, (str, int, float)) and str(item).strip()
+        ][:6]
+        return explanation, suggestions
+    except LLMError as exc:
+        bus.publish_sync(LogEvent(
+            run_id=run_id, agent="verification", action="explain_unavailable", level="warn",
+            detail={"error": str(exc)},
+        ))
+        return "", []
+
+
+def verify(
+    run_id: str,
+    findings: Findings,
+    workflow: Workflow,
+    df_original: pd.DataFrame,
+    df_final: pd.DataFrame,
+    profile_final: Optional[dict[str, Any]] = None,
+    rules: str = "",
+) -> VerificationResult:
+    """Run all three layers and return the verdict."""
+    bus.publish_sync(LogEvent(
+        run_id=run_id, agent="verification", action="start",
+        detail={"findings": len(findings.findings)},
+    ))
+
+    checks = deterministic_checks(df_original, df_final, workflow)
+    finding_checks, conflicts = _run_finding_checks(
+        run_id, findings.findings, df_final, rules
+    )
+    checks.extend(finding_checks)
+
+    # A deterministic failure must reach the planner as a conflict too, otherwise
+    # the re-plan has nothing to repair. Attribute it to the findings that touch
+    # the affected column when we can.
+    already = {c.finding_id for c in conflicts}
+    for check in checks:
+        if check["status"] != "fail" or check["id"] in already:
+            continue
+        column = check["id"].removeprefix("null_regression_")
+        owners = [f for f in findings.findings if column in f.columns]
+        if owners:
+            for finding in owners:
+                if finding.id in already:
+                    continue
+                already.add(finding.id)
+                conflicts.append(VerificationConflict(
+                    finding_id=finding.id,
+                    description=f"{finding.description} ({check['message']})",
+                    evidence=check["evidence"],
+                ))
+        else:
+            already.add(check["id"])
+            conflicts.append(VerificationConflict(
+                finding_id=check["id"],
+                description=check["message"],
+                evidence=check["evidence"],
+            ))
+
+    if profile_final is None:
+        from app.services.profiler import profile as build_profile
+
+        profile_final = build_profile(df_final).model_dump()
+    checks.append(_semantic_review(run_id, findings.findings, profile_final))
+
+    # A deterministic failure is a conflict too, but only when it names a finding.
+    passed = not conflicts and not any(c["status"] == "fail" for c in checks)
+    summary = (
+        "All findings verified as resolved."
+        if passed
+        else f"{len(conflicts)} finding(s) still unresolved."
+    )
+    explanation, suggestions = ("", [])
+    if not passed:
+        explanation, suggestions = _explain_failure(run_id, workflow, conflicts, rules, checks)
+    result = VerificationResult(
+        run_id=run_id,
+        passed=passed,
+        checks=checks,
+        conflicts=conflicts,
+        summary=summary,
+        explanation=explanation,
+        suggestions=suggestions,
+    )
+    bus.publish_sync(LogEvent(
+        run_id=run_id, agent="verification", action="finished",
+        level="info" if passed else "warn",
+        detail={"passed": passed, "conflicts": len(conflicts), "checks": len(checks)},
+    ))
+    return result

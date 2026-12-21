@@ -1,0 +1,28 @@
+services:
+  # SEC-006: The API runs on the HOST, not in a container. This compose file
+  # exists ONLY to build/preflight the sandbox execution image. It publishes no
+  # ports and is never used to run the API. Start the API with:
+  #   uvicorn app.main:app --port 8000   (from backend/, after pip install)
+  sandbox:
+    build:
+      # Repo root: the image bakes in backend/app/ops so every curation step can
+      # run as a real Python script inside the sandbox.
+      context: .
+      dockerfile: sandbox/Dockerfile
+    image: curation-sandbox:latest
+    # Preflight-only settings mirroring the runtime hardening applied by
+    # backend/app/services/sandbox.py (SEC-001):
+    network_mode: none
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    deploy:
+      resources:
+        limits:
+          memory: 1536m
+          cpus: "1.0"
+    # No published ports. No volumes. The runner exits immediately when run
+    # without a mounted workdir; use `docker compose build sandbox` to build.
+    entrypoint: ["python", "-c", "import sys; print('sandbox image preflight ok'); sys.exit(0)"]

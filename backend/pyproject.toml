@@ -1,0 +1,10 @@
+[project]
+name = "curation-studio"
+version = "0.1.0"
+description = "Multi-agent AI data curation studio"
+requires-python = ">=3.11"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = ["docker: tests that require a running Docker daemon"]
+asyncio_default_fixture_loop_scope = "function"

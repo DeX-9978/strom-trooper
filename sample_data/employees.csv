@@ -1,0 +1,206 @@
+employee_id,full_name,department,city,salary,hire_date,status,notes
+EMP-0177,Yuki Kowalski,,London,"$92,434","February 02, 2019",Active,—
+EMP-0111,  Hugo Costa  ,Finance,london,114k,20191228,on leave,N/A
+EMP-0138,Yuki Johansson,Finance,  London  ,89207,18-Jul-2021,inactive,
+EMP-0060,Liam Kowalski,Hr,New York,64448 USD,"March 07, 2021",Active,—
+EMP-0141,Sofia Smith,engineering,tokyo,190921.0,21-Jan-2020,ACTIVE,—
+EMP-0028,Ava Garcia,HR,London,"$165,779",2022-03-26,inactive,N/A
+EMP-0198,Jonas Kim,engineering,Paris,75319,14-Nov-2016,Active,—
+EMP-0087,Amara Johansson,sales,tokyo,82349.0,01/21/2019,inactive,
+EMP-0154,Igor Weber,finance,Tokyo,186492,20/08/2020,Active,—
+EMP-0127,Emma Rossi,Hr,Tokyo,58k,20150407,active,
+EMP-0112,Ines Ali,  Sales  ,  New York  ,194895.0,08-Nov-2017,active,na
+EMP-0021,Liam Dubois,Sales,London,"$122,714",03/14/2017,active,top performer
+EMP-0172,Ava O'Brien,Hr,Tokyo,"$165,586","December 04, 2019",On Leave,
+EMP-0063,Ethan Smith,Engineering,london,"$60,440",22-Jun-2022,on leave	,N/A
+EMP-0197,Ines Rossi,hr ,New York,154472.0,05/03/2022,inactive,—
+EMP-0016,Noah O'Brien,engineering,Berlin,"$91,657",20240120,active,contract ends 2025
+EMP-0166,Priya Kim,HR	,LONDON,198185,20170812,on leave,top performer
+EMP-0091,Fatima Ali,Sales,LONDON,"$142,522",20210322,on leave,
+EMP-0160,Omar Novak,hr ,LONDON,100082.0,"March 25, 2016",On Leave	,contract ends 2025
+EMP-0026,Lucas Haddad,Finance,  Berlin  ,86020.0,03-Nov-2017,ACTIVE,
+EMP-0184,Liam Patel,sales,tokyo,"$139,899","January 13, 2023",On Leave,N/A
+EMP-0043,Emma Garcia,hr ,tokyo,87k,28-May-2022,Inactive,contract ends 2025
+EMP-0076,Igor Haddad,  ENGINEERING  ,LONDON,90322 USD,2021-12-02,inactive,
+EMP-0011,Emma Patel, SALES ,New York,184221,2015-04-03,active,—
+EMP-0007,Zoe Haddad,Finance,new york,186208 USD,20151124,active,N/A
+EMP-0145,Omar Haddad,sales,Paris,93k,20240415,active,top performer
+EMP-0116,  Omar Lopez  ,sales,LONDON,58633,"April 21, 2023",Active,
+EMP-0002,  Hugo Haddad  ,  Sales  ,Paris,31703 USD,25/04/2017,ACTIVE,
+EMP-0113,Ethan Haddad,Sales,tokyo,66197.0,06/22/2023,inactive,na
+EMP-0010,Ethan Costa,hr ,LONDON,85521.0,"December 10, 2018",inactive	,N/A
+EMP-0143,  Ava Kowalski  ,Hr,  Tokyo  ,52k,17-Sep-2023,inactive,
+EMP-0188,Ethan Tanaka,  ENGINEERING  ,Tokyo,45612,20200212,on leave	,N/A
+EMP-0103,,finance,paris,191068.0,2023-11-06,Inactive,na
+EMP-0033,  Amara Tanaka  , SALES ,  tokyo  ,102943,"January 12, 2023",  Active  ,N/A
+EMP-0098,Sofia Dubois,Hr,new york,168794 USD,"April 04, 2019",  active  ,N/A
+EMP-0040,Priya Silva,Sales,  new york  ,"$112,719",05/24/2022,Inactive,—
+EMP-0081,  Fatima Ivanov  ,Hr,Berlin,147894 USD,20220905,active,contract ends 2025
+EMP-0171,Ines Patel,sales,  tokyo  ,92557,02-Oct-2024,ACTIVE,N/A
+EMP-0164,Priya O'Brien,  sales  ,  new york  ,124485,23-Dec-2019,On Leave,top performer
+EMP-0136,  Ethan Rossi  ,engineering,  LONDON  ,32396,20240822,inactive,
+EMP-0173,Ines Patel,  Hr  ,Paris,"$124,404",25/05/2017,  active  ,na
+EMP-0030,  Chen Lopez  ,engineering,LONDON,69539,18-Jun-2021,inactive,contract ends 2025
+EMP-0019,  Priya Novak  ,Sales,Tokyo	,99201 USD,2016-11-14,On Leave,  remote  
+EMP-0068,Fatima Kowalski	,Hr	,New York,139k,"February 03, 2022",ACTIVE,na
+EMP-0131,Lucas Tanaka,finance,new york,147908,20/11/2021,Inactive,
+EMP-0043,Emma Garcia,hr ,tokyo,87k,28-May-2022,Inactive,contract ends 2025
+EMP-0148,Diego Costa,ENGINEERING,london,93444,19-Aug-2024,inactive,na
+EMP-0128,Emma Smith,HR,Paris,66735.0,19/12/2018,ACTIVE,na
+EMP-0158,Fatima Garcia,FINANCE,new york,168k,20180704,  on leave  ,—
+EMP-0121,  Ines Nguyen  ,sales,Tokyo,"$46,285",25-Dec-2023,ACTIVE,N/A
+EMP-0167,Lucas Patel,engineering,LONDON,130671 USD,05/21/2018,active,top performer
+EMP-0023,Omar Dubois,,paris,116808 USD,05/02/2024,active,na
+EMP-0191,Noah Tanaka,Hr	,New York,95415 USD,2015-01-13,inactive,N/A
+EMP-0155,Ethan Tanaka,engineering,London,67056.0,05-Oct-2021,,contract ends 2025
+EMP-0107,Zoe Tanaka,FINANCE,Tokyo,161k,03/01/2022,  inactive  ,na
+EMP-0070,  Chen Johansson  ,  HR  ,tokyo,141873 USD,02/03/2022,On Leave,
+EMP-0008,Priya Haddad	,ENGINEERING,Paris,30850,"November 17, 2019",Inactive,top performer
+EMP-0012,Hugo Kim,  Finance  ,Berlin,153907,2021-06-14,inactive,contract ends 2025
+EMP-0059,Liam Novak,,london,"$189,138",20191125,on leave,—
+EMP-0049,Hugo Johansson,HR,New York	,189k,2018-05-18,Active,  remote  
+EMP-0106,Ethan Dubois,hr ,paris,93370 USD,04-Mar-2018,active,  remote  
+EMP-0185,Fatima Tanaka,HR,london	,77137,17/08/2015,ACTIVE,—
+EMP-0047,Ines Ali,  Engineering  ,london,150k,14/10/2017,on leave,—
+EMP-0186,Emma Silva,hr ,New York,"$180,914",06/26/2024,on leave,N/A
+EMP-0181,Zoe Nguyen,HR	,Paris,175739,01/02/2016,On Leave,—
+EMP-0139,Chen Ali,engineering	,paris,85421 USD,2016-11-09,  Inactive  ,na
+EMP-0157,Igor Haddad,Hr,Paris,178215 USD,2019-04-18,ACTIVE,top performer
+EMP-0086,Amara Smith,HR,Tokyo,"$146,444",20180526,On Leave,contract ends 2025
+EMP-0161,Ethan Rossi,ENGINEERING,Tokyo,158308 USD,"July 15, 2021",active,N/A
+EMP-0022,Emma Silva,ENGINEERING,new york,86k,08/04/2019,active,N/A
+EMP-0101,  Hugo Kim  ,Finance,new york,152k,05-Feb-2024,ACTIVE	,N/A
+EMP-0133,Yuki Johansson,hr ,TOKYO,161k,2022-06-07,ACTIVE	,
+EMP-0169,Sofia Tanaka,ENGINEERING,tokyo,169k,2015-10-03,active,  remote  
+EMP-0061,Zoe Silva,Hr,london	,"$60,191","September 12, 2021",active,—
+EMP-0150,Mia Silva,Sales	,paris,177k,25/08/2021,on leave,na
+EMP-0029,Amara Novak,  hr   ,tokyo,71722 USD,09/16/2019,on leave,top performer
+EMP-0110,Liam Kim, SALES ,Paris,"$149,796",06/06/2024,inactive,na
+EMP-0100,Noah Lopez,  hr   ,london,124763.0,04/26/2016,Active,top performer
+EMP-0074,Chen Ali,Finance,new york,43791,14/11/2022,  inactive  ,na
+EMP-0075,Diego Garcia,sales,Berlin,41k,20150107,  ACTIVE  ,top performer
+EMP-0005,Yuki Silva,finance,paris,44663 USD,07-Feb-2019,Inactive,N/A
+EMP-0193,Hugo Patel, SALES ,Berlin,73253.0,04-Jan-2017,ACTIVE,top performer
+EMP-0094,Liam Tanaka,sales,paris,"$172,352",28/01/2020,on leave,  remote  
+EMP-0054,Amara Nguyen,ENGINEERING,tokyo,118751.0,"November 03, 2021",On Leave,  remote  
+EMP-0149,Sofia Lopez,Finance,new york,199607.0,2024-11-22,  on leave  ,contract ends 2025
+EMP-0038,Chen O'Brien,Hr,London,119217 USD,20150907,active,top performer
+EMP-0190,INES IVANOV,Finance,New York	,87906.0,2022-03-11,on leave,
+EMP-0129,Ethan Weber,Sales,tokyo,"$102,129","September 16, 2021",active,  remote  
+EMP-0004,Mia Ivanov,sales	,Paris,"$125,638","December 22, 2019",on leave	,
+EMP-0018,Noah Rossi, SALES ,london,190347.0,2023-05-22,active	,top performer
+EMP-0114,Hugo Dubois,,london,103139.0,25/05/2018,ACTIVE,
+EMP-0151,Priya Haddad,engineering,,"$121,312",20220616,  active  ,contract ends 2025
+EMP-0125,Sofia Patel,hr ,  New York  ,"$153,750",06/13/2021,inactive,
+EMP-0192,  Sofia Lopez  ,HR	,new york,155695,2019-01-11,ACTIVE,
+EMP-0134,Omar Lopez,Finance,Berlin,"$107,382",16-Apr-2024,Inactive,N/A
+EMP-0159,Omar Dubois,engineering,  Paris  ,121915.0,"March 20, 2021",Active,—
+EMP-0031,Ava Ali,HR,Paris,139843.0,"October 08, 2023",inactive,top performer
+EMP-0162,Sofia Johansson,Hr,Tokyo,54416 USD,2023-07-07,inactive,—
+EMP-0020,Zoe Johansson	,hr ,tokyo,69073.0,2020-10-18,Active,contract ends 2025
+EMP-0025,Priya Weber,sales,tokyo,"$135,486",24-Nov-2021,Active,na
+EMP-0170,Priya Weber,HR,tokyo	,170943.0,02/10/2019,active,na
+EMP-0199,  Noah Patel  ,HR	,paris,100k,2024-10-17,On Leave,contract ends 2025
+EMP-0092,FATIMA LOPEZ,Engineering,  tokyo  ,196637 USD,"June 26, 2015",active,  remote  
+EMP-0084,Noah Kowalski,hr ,tokyo,164k,20200112,ACTIVE,top performer
+EMP-0144,Chen Ivanov,Engineering,london	,93633.0,20171113,Active	,top performer
+EMP-0137,Omar Lopez,sales,New York,55248.0,04/20/2018,Inactive,  remote  
+EMP-0156,Zoe Lopez,ENGINEERING,Paris,148227.0,2020-01-16,Active,top performer
+EMP-0082,Fatima O'Brien,Engineering,London,"$145,191",13/05/2020,inactive,—
+EMP-0036,Mia Ali,Engineering,Tokyo,127142 USD,2021-08-04,inactive,  remote  
+EMP-0044,Lucas Müller,SALES,new york,"$92,879",2021-08-23,Inactive,contract ends 2025
+EMP-0189,Zoe Haddad,finance	,Paris,"$75,666","March 13, 2024",ACTIVE,N/A
+EMP-0174,Ava Rossi,Engineering,Paris,39270.0,"April 11, 2021",Active,contract ends 2025
+EMP-0014,Liam Lopez,Engineering,new york,"$73,597",13-Mar-2015,active,contract ends 2025
+EMP-0088,Mia Kowalski,engineering,LONDON,101510,06/01/2022,  inactive  ,
+EMP-0039,Igor Johansson,Engineering,new york,110270.0,17/09/2022,ACTIVE,contract ends 2025
+EMP-0037,Fatima Silva,Finance,paris,144183 USD,05/15/2016,  Active  ,—
+EMP-0180,Priya Johansson,  sales  ,new york,"$71,317",23/02/2017,Active,  remote  
+EMP-0077,YUKI HADDAD,sales,new york,73k,"February 14, 2020",,
+EMP-0083,Noah Tanaka,engineering,,"$104,487",22/10/2016,Active	,  remote  
+EMP-0072,Mia Dubois,hr ,Tokyo,142489.0,20241121,  Inactive  ,
+EMP-0048,Mia O'Brien, SALES ,tokyo,170k,2020-05-11,active,—
+EMP-0123,Noah Ali,engineering,  New York  ,"$162,510",09/15/2020,active,N/A
+EMP-0108,  Priya Costa  ,Finance,Paris,"$170,690",12/07/2020,active,contract ends 2025
+EMP-0124,Liam Johansson,ENGINEERING,paris,44k,"December 01, 2019",  inactive  ,  remote  
+EMP-0085,Ethan Kim,engineering,london,171497 USD,20171013,Active,top performer
+EMP-0066,  Emma Tanaka  ,ENGINEERING,BERLIN,67929 USD,11/28/2016,active,top performer
+EMP-0001,Mia Nguyen,  sales  ,London,52790.0,03-Jan-2015,Active,top performer
+EMP-0027,Emma Kowalski,Sales,London,154554.0,2022-07-21,Inactive	,top performer
+EMP-0179,Chen Tanaka,Hr,london,91239,03/15/2016,,  remote  
+EMP-0078,Priya Tanaka,Sales	,  Tokyo  ,59891.0,20180612,on leave,—
+EMP-0120,Yuki Haddad,hr ,Tokyo,77k,09/01/2018,inactive,top performer
+EMP-0056,Liam Kowalski, SALES ,TOKYO,138016.0,"March 06, 2017",active,na
+EMP-0140,Lucas Ali	,ENGINEERING,tokyo,93038.0,13-Jun-2023,On Leave,N/A
+EMP-0118,Liam O'Brien,HR,LONDON,39526,2019-10-20,active,  remote  
+EMP-0165,  Noah Kim  ,Finance,  London  ,166169,03-Aug-2017,Active,contract ends 2025
+EMP-0097,Sofia Weber,  finance  ,LONDON	,"$67,428",2018-11-12,ACTIVE,contract ends 2025
+EMP-0109,Yuki Weber	,Hr,paris,103327,18-Jun-2020,  ACTIVE  ,—
+EMP-0183,IGOR NGUYEN,HR,tokyo,86286 USD,20-Jan-2017,Inactive,na
+EMP-0079,Zoe Novak,ENGINEERING,new york	,177779.0,21-Nov-2024,  Inactive  ,  remote  
+EMP-0065,  Lucas Garcia  ,Hr,new york,85602,26/03/2018,Inactive,top performer
+EMP-0152,Mia Nguyen, SALES ,new york,"$93,940",15/07/2023,Active,—
+EMP-0196,  Sofia O'Brien  ,Hr,New York,151912 USD,20150325,on leave,N/A
+EMP-0194,Hugo Silva,finance,london,132996.0,20220302,ACTIVE,
+EMP-0034,Emma Müller	,Engineering,Berlin,59986.0,12/09/2022,  On Leave  ,  remote  
+EMP-0168,Ava Kowalski,  Sales  ,paris,189102,07/04/2022,  Active  ,contract ends 2025
+EMP-0003,Liam Johansson,hr ,new york,194794.0,23/04/2024,active,
+EMP-0006,Amara Kim,sales,LONDON,97k,20210608,Active	,na
+EMP-0132,Hugo Müller,Hr,London,117284,"April 23, 2022",Inactive,N/A
+EMP-0105,Yuki Kowalski,Hr,new york,136k,10/05/2020,,—
+EMP-0069,Chen Ivanov,Finance,paris,107305,"November 21, 2016",ON LEAVE,na
+EMP-0053,Ines Ivanov,Sales,tokyo,"$113,408",17-Mar-2015,Inactive,  remote  
+EMP-0058,Lucas Ivanov,Hr,new york,179926 USD,"January 27, 2019",on leave,contract ends 2025
+EMP-0057,Ethan Rossi,Hr,london,105400.0,08/12/2016,Inactive,  remote  
+EMP-0055,Igor Lopez,Engineering,Berlin,47936,23-Nov-2016,  On Leave  ,
+EMP-0147,Chen Ivanov,sales,tokyo,185248.0,01/24/2023,  inactive  ,N/A
+EMP-0178,Noah Ali,engineering,paris,185161.0,2021-11-05,Active,  remote  
+EMP-0187,  Ines Ali  ,ENGINEERING,Berlin,,2016-01-08,Inactive,top performer
+EMP-0099,Omar Johansson,Sales,Berlin,104862,15-Dec-2017,active,—
+EMP-0176,Jonas Rossi,Hr,  Tokyo  ,"$159,331",2021-01-08,Inactive,  remote  
+EMP-0073,Omar Kowalski, SALES ,Tokyo	,31600,02/24/2015,Inactive,top performer
+EMP-0024,Fatima Garcia,HR,Berlin,30443.0,20180614,active	,N/A
+EMP-0067,ZOE SILVA,Engineering,LONDON,46k,04/10/2023,inactive,na
+EMP-0042,Igor Johansson	, SALES ,LONDON,59k,21-Oct-2016,  on leave  ,
+EMP-0089,  Emma Nguyen  ,   SALES   ,new york,39k,"December 16, 2017",inactive,na
+EMP-0090,  Hugo Novak  ,hr ,tokyo,59146,11/26/2021,Inactive,contract ends 2025
+EMP-0142,Diego O'Brien,finance,Berlin,129633,2019-03-13,  on leave  ,—
+EMP-0151,Priya Haddad,engineering,  new york  ,"$121,312",20220616,  active  ,contract ends 2025
+EMP-0122,Emma Kim,  Hr  ,,136k,20180422,On Leave,na
+EMP-0046,Ines Kowalski,Hr,  new york  ,161195.0,20-Feb-2022,ACTIVE,contract ends 2025
+EMP-0115,Omar Kowalski,engineering,Berlin,133424 USD,2019-12-03,ACTIVE,contract ends 2025
+EMP-0153,Ava Novak,Sales,Paris,"$142,604",04/10/2016,  On Leave  ,—
+EMP-0126,Hugo Kim,finance,Tokyo,"$76,785","January 25, 2018",active,
+EMP-0096,,Hr,  Berlin  ,141703,"October 14, 2020",ACTIVE,
+EMP-0062,Omar Ali,HR,Tokyo,192410.0,21/04/2024,active,N/A
+EMP-0195,  Lucas Garcia  ,Engineering,London,74782,16/08/2021,on leave,  remote  
+EMP-0175,Mia Weber,finance,New York,77014,11-May-2019,active,na
+EMP-0032,Yuki O'Brien,Hr,LONDON,185161.0,"February 21, 2015",inactive,top performer
+EMP-0163,Ines Kim,Finance,Paris,55k,2016-03-15,inactive,
+EMP-0102,Hugo Ali,ENGINEERING,,"$161,822",11/03/2017,on leave,top performer
+EMP-0200,Mia Garcia	,Finance,new york,135k,"October 20, 2022",inactive,
+EMP-0119,Ethan Weber,Hr,london,116686 USD,"January 24, 2017",ACTIVE,—
+EMP-0095,Amara Ivanov, SALES ,  LONDON  ,160076,"February 14, 2021",Inactive,—
+EMP-0071,  Hugo Smith  ,Finance,paris	,135k,"May 20, 2015",ACTIVE,  remote  
+EMP-0051,Igor Costa,Sales,Paris,187123.0,"February 09, 2017",On Leave,—
+EMP-0181,Zoe Nguyen,HR	,Paris,175739,01/02/2016,On Leave,—
+EMP-0093,Chen Kim,  Engineering  ,Tokyo,74k,"March 03, 2017",on leave,—
+EMP-0013,Liam Ivanov, SALES ,new york,"$80,224",15-May-2017,,—
+EMP-0117,Ethan Nguyen,HR ,LONDON,155160 USD,02/11/2019,On Leave,
+EMP-0009,Fatima Nguyen,  Finance  ,Tokyo,"$35,105",2018-10-03,active,N/A
+EMP-0064,Diego Garcia,Hr,Berlin,124k,04-Jun-2018,on leave,  remote  
+EMP-0015,Hugo Costa,ENGINEERING,London	,107780,,Inactive,contract ends 2025
+EMP-0052,Ava Kowalski,sales,Berlin,144k,25/09/2020,Inactive,contract ends 2025
+EMP-0050,Jonas Rossi,ENGINEERING,london,"$33,584",2022-02-21,On Leave,top performer
+EMP-0045,Amara Patel,  finance  ,London	,199k,2023-04-21,Active,  remote  
+EMP-0008,Priya Haddad	,ENGINEERING,Paris,30850,"November 17, 2019",Inactive,top performer
+EMP-0146,Chen Johansson, SALES ,tokyo,"$65,684",13-Mar-2020,ACTIVE,  remote  
+EMP-0135,  Igor Johansson  ,ENGINEERING,  Tokyo  ,78247.0,"September 02, 2015",  On Leave  ,—
+EMP-0035,  Zoe Kowalski  ,engineering,Berlin,"$111,777",2024-12-27,on leave,top performer
+EMP-0104,Ines Smith,Engineering,new york,85262.0,01-Nov-2024,INACTIVE,N/A
+EMP-0130,Diego Haddad,ENGINEERING,london	,"$78,202",02/08/2017,INACTIVE,contract ends 2025
+EMP-0182,  Noah Ali  ,Finance,london,80k,06/04/2016,active,contract ends 2025
+EMP-0080,  Amara Kowalski  ,sales,,48k,12-Jan-2015,On Leave,  remote  
+EMP-0017,Chen Rossi,sales,tokyo	,64308,2022-10-19,active,
+EMP-0041,Emma Dubois,  ENGINEERING  ,  london  ,33708,20191205,on leave,—
+EMP-0100,Noah Lopez,  hr   ,london,124763.0,04/26/2016,Active,top performer
