@@ -549,6 +549,10 @@ def verify(
     if finding_store is not None and df_current is not None:
         checks.extend(_curation_value_checks(df_current, finding_store, conflicts))
 
+    # v2 Phase 3, Task 22: cross-column rules declared on CKM columns are
+    # resolved through the handler registry and evaluated against df_final.
+    checks.extend(_cross_column_checks(ckm_store, df_final))
+
     # A deterministic failure must reach the planner as a conflict too, otherwise
     # the re-plan has nothing to repair. Attribute it to the findings that touch
     # the affected column when we can.
@@ -619,3 +623,35 @@ class VerificationAgent:
                ckm_store: Any = None, **kwargs: Any) -> VerificationResult:
         return verify(run_id, findings, workflow, df_original, df_final,
                       ckm_store=ckm_store, **kwargs)
+
+
+def _cross_column_checks(ckm_store: Any, df: pd.DataFrame) -> list[dict[str, Any]]:
+    """Evaluate CKM-declared cross-column rules (Task 22); never raises."""
+    from app.curation.cross_column import CrossColumnRule, evaluate_cross_column_rules
+
+    if ckm_store is None:
+        return []
+    try:
+        ckm = ckm_store.load()
+    except Exception:  # noqa: BLE001 - a broken CKM must not break verification
+        return []
+    if ckm is None:
+        return []
+    rules = [
+        CrossColumnRule(
+            id=ref.rule_id,
+            description=ref.description,
+            columns=list(ref.columns),
+            rule_type=ref.rule_type,
+            parameters=dict(ref.parameters),
+            severity=ref.severity,
+        )
+        for column in ckm.columns
+        for ref in column.cross_column_rules
+    ]
+    if not rules:
+        return []
+    try:
+        return [check.model_dump() for check in evaluate_cross_column_rules(df, rules)]
+    except Exception:  # noqa: BLE001 - unknown rule types must not break verification
+        return []

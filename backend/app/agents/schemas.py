@@ -93,6 +93,15 @@ class VerificationConflict(BaseModel):
     evidence: str = ""
 
 
+class VerificationCheck(BaseModel):
+    """Result of one deterministic or cross-column check (v2 Phase 3, Task 22)."""
+
+    rule_id: str
+    status: Literal["pass", "fail", "warn"] = "pass"
+    message: str = ""
+    evidence: str = ""
+
+
 class VerificationResult(BaseModel):
     run_id: str
     passed: bool
