@@ -15,9 +15,12 @@ planner.
 from __future__ import annotations
 
 import json
-from typing import Any, Optional
+from typing import TYPE_CHECKING, Any, Optional
 
 import pandas as pd
+
+if TYPE_CHECKING:  # pragma: no cover - import cycle guard only
+    from app.curation.store import FindingStore
 
 from app.agents.schemas import (
     Finding,
@@ -454,6 +457,58 @@ def _overall_status(checks: list[dict[str, Any]]) -> str:
     return "pass"
 
 
+def _curation_value_checks(
+    df_current: pd.DataFrame,
+    finding_store: "FindingStore",
+    conflicts: list[VerificationConflict],
+) -> list[dict[str, Any]]:
+    """Value-level checks against the live working dataset (v2 Phase 2, Task 16).
+
+    Applied corrections must actually hold in ``df_current``: if any row still
+    carries the original value from the correction's mapping, the check fails
+    and a conflict is raised for the owning finding. Open/deferred findings
+    produce a ``not_resolved`` warning instead of blocking the run.
+    """
+    checks: list[dict[str, Any]] = []
+    for finding in finding_store.list():
+        if finding.status == "applied":
+            for correction in finding.proposed_corrections:
+                if correction.status != "applied" or not correction.mapping:
+                    continue
+                if finding.column not in df_current.columns:
+                    continue
+                series = df_current[finding.column].fillna("§NA§").astype(str)
+                for original in correction.mapping:
+                    mask = series == str(original)
+                    if not mask.any():
+                        continue
+                    rows = df_current.loc[mask, "_rid"].astype(str).tolist()
+                    message = (
+                        f"Correction '{correction.id}' is marked applied but "
+                        f"{int(mask.sum())} row(s) in '{finding.column}' still hold "
+                        f"'{original}'"
+                    )
+                    checks.append({
+                        "id": f"correction_unapplied_{finding.id}",
+                        "status": "fail",
+                        "message": message,
+                        "evidence": f"rows: {', '.join(rows[:10])}",
+                    })
+                    conflicts.append(VerificationConflict(
+                        finding_id=finding.id,
+                        description=message,
+                        evidence=checks[-1]["evidence"],
+                    ))
+        elif finding.status in ("open", "deferred"):
+            checks.append({
+                "id": f"not_resolved_{finding.id}",
+                "status": "warn",
+                "message": f"Finding '{finding.id}' is {finding.status}",
+                "evidence": finding.evidence or finding.column,
+            })
+    return checks
+
+
 def verify(
     run_id: str,
     findings: Findings,
@@ -463,8 +518,16 @@ def verify(
     profile_final: Optional[dict[str, Any]] = None,
     rules: str = "",
     execution_status: str = "completed",
+    finding_store: Optional["FindingStore"] = None,
+    df_current: Optional[pd.DataFrame] = None,
 ) -> VerificationResult:
-    """Run all three layers and return the verdict."""
+    """Run all three layers and return the verdict.
+
+    When ``finding_store`` and ``df_current`` are supplied (v2 Phase 2, Task 16),
+    two extra layers run against the live working dataset: applied corrections
+    must actually hold in ``df_current`` (fail + conflict otherwise), and
+    open/deferred findings surface as ``not_resolved`` warnings.
+    """
     bus.publish_sync(LogEvent(
         run_id=run_id, agent="verification", action="start",
         detail={"findings": len(findings.findings)},
@@ -475,6 +538,12 @@ def verify(
         run_id, findings.findings, df_final, rules
     )
     checks.extend(finding_checks)
+
+    # v2 Phase 2, Task 16: check the live working dataset, not just the status
+    # flags. An applied correction whose original value still appears in
+    # df_current is a fail and a conflict; open/deferred findings are warnings.
+    if finding_store is not None and df_current is not None:
+        checks.extend(_curation_value_checks(df_current, finding_store, conflicts))
 
     # A deterministic failure must reach the planner as a conflict too, otherwise
     # the re-plan has nothing to repair. Attribute it to the findings that touch

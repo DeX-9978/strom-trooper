@@ -276,6 +276,9 @@ def verify(run_id: str) -> CurationState:
     if df_original is None or df_final is None:
         raise RuntimeError(f"Missing snapshots for run {run_id}")
 
+    from app.curation.store import FindingStore
+    from app.core.config import get_settings
+
     result = verification.verify(
         run_id,
         _findings(state),
@@ -283,6 +286,8 @@ def verify(run_id: str) -> CurationState:
         df_original,
         df_final,
         rules=state.get("rules", ""),
+        finding_store=FindingStore(run_id=run_id, base_dir=get_settings().data_dir),
+        df_current=df_final,
     )
     if is_cancelled(run_id):
         return _require(run_id)

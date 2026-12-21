@@ -415,6 +415,267 @@ def test_recipes_zero_llm(client):
         assert result.json()["steps_applied"] == 1
 
 
+# --- v2 Phase 2: findings / corrections / provenance ------------------------
+
+
+def _curation_finding(fid="F-001", cid="C-001", mapping=None):
+    from app.curation.findings import Correction, Finding as CFinding, Observation
+
+    c = Correction(
+        id=cid, finding_id=fid, action="standardize",
+        mapping=mapping if mapping is not None else {"human": "Human"},
+        reasoning="uniform casing", correction_confidence=0.99,
+        affected_record_ids=[], status="pending_review",
+    )
+    return CFinding(
+        id=fid, column="host", issue_type="inconsistent_values",
+        observations=[Observation(value="human", count=2)],
+        evidence="mixed casing", issue_confidence=0.9, status="open",
+        proposed_corrections=[c],
+    )
+
+
+@pytest.fixture
+def run_id_with_finding(client):
+    """A run whose FindingStore holds one open finding with one correction."""
+    from app.curation.store import FindingStore
+    from app.core.config import get_settings
+
+    files = {"file": ("t.csv", io.BytesIO(b"host\nhuman\nHUMAN\n"), "text/csv")}
+    ds = client.post("/api/datasets/upload", files=files).json()
+    r = client.post("/api/runs", json={"dataset_id": ds["dataset_id"], "rules_text": "Standardize host."})
+    assert r.status_code == 200
+    run_id = r.json()["run_id"]
+    store = FindingStore(run_id=run_id, base_dir=get_settings().data_dir)
+    store.add(_curation_finding())
+    store.persist()
+    return run_id
+
+
+def test_findings_routes_lifecycle(client, run_id_with_finding):
+    # list
+    r = client.get(f"/api/runs/{run_id_with_finding}/curation-findings")
+    assert r.status_code == 200
+    findings = r.json()
+    fid = findings[0]["id"]
+    cid = findings[0]["proposed_corrections"][0]["id"]
+
+    # accept
+    r = client.post(f"/api/runs/{run_id_with_finding}/curation-findings/{fid}/corrections/{cid}/accept")
+    assert r.status_code == 200
+    assert r.json()["status"] == "accepted"
+
+    # reject reverts to open
+    r = client.post(f"/api/runs/{run_id_with_finding}/curation-findings/{fid}/corrections/{cid}/reject")
+    assert r.json()["status"] == "open"
+
+    # defer
+    r = client.post(f"/api/runs/{run_id_with_finding}/curation-findings/{fid}/defer")
+    assert r.json()["status"] == "deferred"
+
+
+@pytest.fixture
+def run_id_with_mapping_correction(client):
+    """A run with a finding whose correction maps 'human' -> 'Human' and a
+    working snapshot that actually contains the value."""
+    from app.curation.store import FindingStore
+    from app.core.config import get_settings
+    from app.services import run_state
+
+    files = {"file": ("t.csv", io.BytesIO(b"host\nhuman\nHUMAN\nhuman\n"), "text/csv")}
+    ds = client.post("/api/datasets/upload", files=files).json()
+    r = client.post("/api/runs", json={"dataset_id": ds["dataset_id"], "rules_text": "Standardize host."})
+    assert r.status_code == 200
+    run_id = r.json()["run_id"]
+    store = FindingStore(run_id=run_id, base_dir=get_settings().data_dir)
+    store.add(_curation_finding())
+    store.persist()
+    # The run has no workflow yet, so seed the working snapshot directly.
+    df = run_state.load_snapshot(run_id, "original")
+    run_state.save_snapshot(run_id, "current", df)
+    return run_id
+
+
+def test_correction_preview_returns_affected_rows(client, run_id_with_mapping_correction):
+    r = client.get(
+        f"/api/runs/{run_id_with_mapping_correction}/curation-findings/F-001/corrections/C-001/preview"
+    )
+    assert r.status_code == 200
+    preview = r.json()
+    assert preview["affected_count"] >= 1
+    assert len(preview["sample_rows"]) >= 1
+    assert all("original_value" in row and "proposed_value" in row for row in preview["sample_rows"])
+
+
+# --- v2 Phase 2, Task 12: step approval writes provenance -------------------
+
+
+@pytest.fixture
+def run_with_pending_step(client):
+    """A planned run with one pending trim_whitespace step (sandbox faked in-test)."""
+    findings = Findings(run_id="x", findings=[])
+    workflow = _workflow(_step(id="s1", order=1, operation="trim_whitespace", columns=["name"]))
+    run_id, _ = _start_run(client, findings, workflow)
+    state = _wait_settled(client, run_id)
+    assert state["status"] == "planned", state.get("error")
+    return run_id, "s1"
+
+
+def test_provenance_written_per_cell_on_approve(client, run_with_pending_step):
+    run_id, step_id = run_with_pending_step
+
+    def fake_run_script(frame, code, timeout=None):
+        out = frame.copy()
+        out["name"] = out["name"].str.strip()
+        return out, {"ok": True}, None
+
+    with patch("app.agents.stormtrooper.run_script", side_effect=fake_run_script):
+        r = client.post(
+            f"/api/runs/{run_id}/steps/{step_id}/approve", json={"decision": "approve"}
+        )
+    assert r.status_code == 200, r.text
+
+    r = client.get(f"/api/runs/{run_id}/provenance")
+    assert r.status_code == 200
+    entries = r.json()
+    # Each changed cell must have its own entry
+    assert len(entries) >= 1
+    assert all(e["status"] == "applied" for e in entries)
+
+
+@pytest.fixture
+def run_with_applied_correction(client):
+    """A run with one applied provenance entry; the working snapshot holds the
+    applied value so the revert must actually write the Parquet."""
+    from app.curation.provenance import ProvenanceEntry, ProvenanceStore
+    from app.curation.store import FindingStore
+    from app.core.config import get_settings
+    from app.services import run_state
+
+    files = {"file": ("t.csv", io.BytesIO(b"host\nhuman\nHUMAN\n"), "text/csv")}
+    ds = client.post("/api/datasets/upload", files=files).json()
+    findings = Findings(run_id="x", findings=[])
+    workflow = _workflow(_step(id="s1", order=1, operation="trim_whitespace", columns=["host"]))
+    with patch("app.agents.exploration.explore", return_value=findings), \
+         patch("app.agents.planner.plan", return_value=workflow):
+        r = client.post("/api/runs", json={
+            "dataset_id": ds["dataset_id"], "rules_text": "Standardize host.",
+        })
+        assert r.status_code == 200
+        run_id = r.json()["run_id"]
+        assert _wait_settled(client, run_id)["status"] == "planned"
+
+    df = run_state.load_snapshot(run_id, "original")
+    record_id = str(df["_rid"].iloc[0])
+    df.loc[df["_rid"] == record_id, "host"] = "Human"  # as if the correction ran
+    run_state.save_snapshot(run_id, "current", df)
+
+    store = FindingStore(run_id=run_id, base_dir=get_settings().data_dir)
+    store.add(_curation_finding())
+    store.persist()
+
+    prov = ProvenanceStore(run_id=run_id, base_dir=get_settings().data_dir)
+    entry = prov.add(ProvenanceEntry(
+        record_id=record_id, column="host",
+        original_value="human", applied_value="Human",
+        reason="Standardise host terminology", finding_id="F-001",
+        correction_id="C-001", run_id=run_id,
+        method="deterministic", confidence=1.0, status="applied",
+    ))
+    return run_id, entry.entry_id, record_id, "host"
+
+
+def test_provenance_revert_restores_value(client, run_with_applied_correction):
+    run_id, entry_id, record_id, column = run_with_applied_correction
+    r = client.post(f"/api/runs/{run_id}/provenance/{entry_id}/revert")
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["status"] == "reverted"
+    assert body["applied_value"] == "human"
+
+    # The actual working Parquet must hold the restored value.
+    from app.services import run_state
+    df = run_state.load_snapshot(run_id, "current")
+    row = df[df["_rid"] == record_id]
+    assert len(row) == 1
+    assert str(row.iloc[0][column]) == body["applied_value"]
+
+
+# --- Task 16: verification checks actual values -----------------------------
+
+
+def test_verification_detects_unapplied_correction(monkeypatch, tmp_path):
+    from app.agents.verification import verify
+    from app.curation.store import FindingStore
+
+    monkeypatch.setattr(
+        "app.agents.verification.complete_text",
+        lambda *a, **kw: '{"status": "pass", "message": "clean", "evidence": ""}',
+    )
+    finding = _curation_finding()
+    finding.status = "applied"
+    finding.proposed_corrections[0].status = "applied"
+    store = FindingStore(run_id="r1", base_dir=str(tmp_path))
+    store.add(finding)
+
+    df = pd.DataFrame({"_rid": ["r_abc"], "host": ["human"]})  # value NOT changed
+    report = verify(
+        "r1", Findings(run_id="r1"), _workflow(_step(columns=["host"])),
+        df, df.copy(), finding_store=store, df_current=df,
+    )
+    statuses = [c["status"] for c in report.checks]
+    # Correction was marked applied but the value is still "human" — must fail.
+    assert "fail" in statuses
+    assert report.overall == "fail"
+    assert not report.passed
+    assert any(c.finding_id == "F-001" for c in report.conflicts)
+
+
+def test_verification_applied_correction_with_changed_value_passes(monkeypatch, tmp_path):
+    from app.agents.verification import verify
+    from app.curation.store import FindingStore
+
+    monkeypatch.setattr(
+        "app.agents.verification.complete_text",
+        lambda *a, **kw: '{"status": "pass", "message": "clean", "evidence": ""}',
+    )
+    finding = _curation_finding()
+    finding.status = "applied"
+    finding.proposed_corrections[0].status = "applied"
+    store = FindingStore(run_id="r1", base_dir=str(tmp_path))
+    store.add(finding)
+
+    df = pd.DataFrame({"_rid": ["r_abc"], "host": ["Human"]})  # correction applied
+    report = verify(
+        "r1", Findings(run_id="r1"), _workflow(_step(columns=["host"])),
+        df, df.copy(), finding_store=store, df_current=df,
+    )
+    assert "fail" not in [c["status"] for c in report.checks]
+    assert report.passed
+
+
+def test_verification_flags_open_finding_not_resolved(monkeypatch, tmp_path):
+    from app.agents.verification import verify
+    from app.curation.store import FindingStore
+
+    monkeypatch.setattr(
+        "app.agents.verification.complete_text",
+        lambda *a, **kw: '{"status": "pass", "message": "clean", "evidence": ""}',
+    )
+    store = FindingStore(run_id="r1", base_dir=str(tmp_path))
+    store.add(_curation_finding())  # status "open"
+
+    df = pd.DataFrame({"_rid": ["r_abc"], "host": ["human"]})
+    report = verify(
+        "r1", Findings(run_id="r1"), _workflow(_step(columns=["host"])),
+        df, df.copy(), finding_store=store, df_current=df,
+    )
+    ids = [c["id"] for c in report.checks]
+    assert "not_resolved_F-001" in ids
+    # Open findings warn but do not fail the run.
+    assert "fail" not in [c["status"] for c in report.checks]
+
+
 # --- run lifecycle ---------------------------------------------------------
 
 

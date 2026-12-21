@@ -35,10 +35,20 @@ def create_app() -> FastAPI:
         allow_headers=["*"],
     )
 
-    from app.api import routes_config, routes_datasets, routes_logs, routes_recipes, routes_runs
+    from app.api import (
+        routes_config,
+        routes_datasets,
+        routes_findings,
+        routes_logs,
+        routes_provenance,
+        routes_recipes,
+        routes_runs,
+    )
 
     app.include_router(routes_config.router)
     app.include_router(routes_datasets.router)
+    app.include_router(routes_findings.router)
+    app.include_router(routes_provenance.router)
     app.include_router(routes_runs.router)
     app.include_router(routes_logs.router)
     app.include_router(routes_recipes.router)

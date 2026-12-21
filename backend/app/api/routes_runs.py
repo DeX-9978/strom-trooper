@@ -16,7 +16,10 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import Response, StreamingResponse
 
 from app.agents import orchestrator
-from app.agents.schemas import Findings, Workflow, validate_workflow
+from app.agents.schemas import Findings, Workflow, WorkflowStep, validate_workflow
+from app.curation.provenance import ProvenanceEntry, ProvenanceStore
+from app.curation.store import FindingStore
+from app.core.config import get_settings
 from app.services import run_state
 from app.services.dataset import DatasetNotFoundError, load_dataset, strip_rid
 from app.services.profiler import profile
@@ -213,6 +216,129 @@ async def execute_workflow(run_id: str):
         raise HTTPException(status_code=409, detail="No workflow to execute")
     await _spawn(run_id, orchestrator.execute, run_id)
     return {"run_id": run_id, "status": "executing"}
+
+
+@router.post("/{run_id}/steps/{step_id}/approve")
+def approve_step(run_id: str, step_id: str, payload: dict):
+    """v2 Phase 2, Task 12: approve and execute ONE step synchronously.
+
+    Runs the step against the current working snapshot, records provenance for
+    every changed cell, and marks matching accepted corrections as applied.
+    """
+    if (payload.get("decision") or "").lower() != "approve":
+        raise HTTPException(status_code=422, detail="decision must be 'approve'")
+    state = _state_or_404(run_id)
+    _reject_if_cancelled(state)
+    if not state.get("workflow"):
+        raise HTTPException(status_code=409, detail="Run has no workflow yet")
+
+    workflow = _workflow(state)
+    step = next((s for s in workflow.steps if s.id == step_id), None)
+    if step is None:
+        raise HTTPException(status_code=404, detail=f"Step '{step_id}' not found")
+    if step.status == "done":
+        raise HTTPException(status_code=409, detail=f"Step '{step_id}' is already done")
+
+    df = run_state.load_snapshot(run_id, "current")
+    if df is None:
+        raise HTTPException(status_code=409, detail="No working dataset for this run")
+
+    # Execute just this step from the current snapshot.
+    single = workflow.model_copy(deep=True)
+    single.steps = [step.model_copy(deep=True)]
+    try:
+        df_out, updated_single = orchestrator.stormtrooper.execute(
+            run_id, single, state.get("profile") or {}, start_snapshot="current"
+        )
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=500, detail=f"Step execution failed: {exc}") from exc
+
+    executed = updated_single.steps[0]
+    if executed.status != "done":
+        raise HTTPException(
+            status_code=500,
+            detail=f"Step '{step_id}' failed: {executed.error or 'unknown error'}",
+        )
+
+    # Merge the executed step back into the run's workflow.
+    for i, s in enumerate(workflow.steps):
+        if s.id == step_id:
+            workflow.steps[i] = executed
+    state["workflow"] = workflow.model_dump()
+    state["status"] = "executed"
+    run_state.save_state(run_id, state)
+
+    _write_provenance(run_id, step_id, executed)
+    _mark_corrections_applied(run_id, executed)
+
+    return {
+        "run_id": run_id,
+        "step_id": step_id,
+        "status": executed.status,
+        "stats": executed.stats,
+        "error": executed.error,
+    }
+
+
+def _write_provenance(run_id: str, step_id: str, step: WorkflowStep) -> None:
+    """One ProvenanceEntry per changed cell from the step's recorded diff."""
+    scripts = run_state.load_scripts(run_id)
+    entry = next(
+        (s for s in reversed(scripts) if s.get("step_id") == step_id and s.get("ok")),
+        None,
+    )
+    if entry is None:
+        return
+    diff = entry.get("diff") or {}
+    examples = diff.get("examples") or []
+    if not examples:
+        return
+
+    store = FindingStore(run_id=run_id, base_dir=get_settings().data_dir)
+    accepted = {
+        (f.column, c.id): (f.id, c.id, c.mapping or {})
+        for f in store.list()
+        for c in f.proposed_corrections
+        if c.status == "accepted"
+    }
+
+    prov = ProvenanceStore(run_id=run_id, base_dir=get_settings().data_dir)
+    is_custom = step.operation == "custom_script"
+    for ex in examples:
+        matched = next(
+            ((fid, cid, mapping) for (col, cid), (fid, _, mapping) in accepted.items()
+             if col == ex.get("column")),
+            None,
+        )
+        finding_id, correction_id = (matched[0], matched[1]) if matched else (None, None)
+        prov.add(ProvenanceEntry(
+            record_id=str(ex.get("row_key", "")),
+            column=str(ex.get("column", "")),
+            original_value=ex.get("before"),
+            applied_value=ex.get("after"),
+            reason=step.description,
+            finding_id=finding_id,
+            correction_id=correction_id,
+            run_id=run_id,
+            method="llm_suggested" if is_custom else "deterministic",
+            confidence=0.9 if is_custom else 1.0,
+            status="applied",
+        ))
+
+
+def _mark_corrections_applied(run_id: str, step: WorkflowStep) -> None:
+    """Mark accepted corrections whose columns this step touched as applied."""
+    store = FindingStore(run_id=run_id, base_dir=get_settings().data_dir)
+    changed = False
+    for finding in store.list():
+        for correction in finding.proposed_corrections:
+            if correction.status != "accepted":
+                continue
+            if finding.column in step.columns or step.operation == "custom_script":
+                store.mark_applied(finding.id, correction.id)
+                changed = True
+    if changed:
+        store.persist()
 
 
 @router.post("/{run_id}/cancel")
