@@ -287,3 +287,33 @@ def test_export_strips_rid(client):
             buf = io.BytesIO(r.content)
             df = pd.read_excel(buf, engine="openpyxl")
             assert list(df.columns) == ["name", "city"]
+
+
+# --- identity-aware diff (v2 Phase 1, Task 2) --------------------------------
+
+
+def test_diff_row_removal_identity():
+    before = pd.DataFrame({"_rid": ["r0", "r1", "r2"], "host": ["Human", "human", "Avian"]})
+    after = pd.DataFrame({"_rid": ["r0", "r2"], "host": ["Human", "Avian"]})
+    diff = compute_diff(before, after, {"operation": "filter_rows", "columns": ["host"]})
+    assert diff.rows_removed == 1
+    assert diff.rows_added == 0
+    # human → Avian misattribution must NOT occur
+    assert diff.cells_changed == 0
+
+
+def test_diff_row_addition():
+    before = pd.DataFrame({"_rid": ["r0"], "host": ["Human"]})
+    after = pd.DataFrame({"_rid": ["r0", "r1"], "host": ["Human", "Avian"]})
+    diff = compute_diff(before, after, {"operation": "custom_script", "columns": []})
+    assert diff.rows_added == 1
+    assert diff.rows_removed == 0
+    assert diff.cells_changed == 0
+
+
+def test_diff_cell_change_on_matched_records():
+    before = pd.DataFrame({"_rid": ["r0", "r1"], "host": ["human", "Avian"]})
+    after = pd.DataFrame({"_rid": ["r0", "r1"], "host": ["Human", "Avian"]})
+    diff = compute_diff(before, after, {"operation": "normalize_case", "columns": ["host"]})
+    assert diff.cells_changed == 1
+    assert diff.rows_removed == 0
