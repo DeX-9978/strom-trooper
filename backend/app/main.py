@@ -41,6 +41,7 @@ def create_app() -> FastAPI:
         routes_findings,
         routes_logs,
         routes_provenance,
+        routes_references,
         routes_recipes,
         routes_runs,
     )
@@ -49,6 +50,7 @@ def create_app() -> FastAPI:
     app.include_router(routes_datasets.router)
     app.include_router(routes_findings.router)
     app.include_router(routes_provenance.router)
+    app.include_router(routes_references.router)
     app.include_router(routes_runs.router)
     app.include_router(routes_logs.router)
     app.include_router(routes_recipes.router)
