@@ -33,6 +33,17 @@ def _log(run_id: str, agent: str, action: str, detail: dict[str, Any] | None = N
                               detail=detail or {}))
 
 
+def _ckm_store(run_id: str) -> Any:
+    """CKM store for a run, or None when the CKM file does not exist yet."""
+    from app.curation.ckm_store import CKMStore
+    from app.core.config import get_settings
+
+    store = CKMStore(run_id=run_id, base_dir=get_settings().data_dir)
+    if store.load() is None:
+        return None
+    return store
+
+
 def _save(state: CurationState) -> CurationState:
     run_id = state["run_id"]
     if state.get("status") != "cancelled":
@@ -123,7 +134,10 @@ def explore(run_id: str) -> CurationState:
     if df is None:
         raise RuntimeError(f"No original snapshot for run {run_id}")
     try:
-        findings = exploration.explore(run_id, state["profile"], state["rules"], df)
+        findings = exploration.explore(
+            run_id, state["profile"], state["rules"], df,
+            ckm_store=_ckm_store(run_id),
+        )
     except LLMError as exc:
         state["status"] = "failed"
         state["error"] = str(exc)
@@ -160,6 +174,7 @@ def plan(run_id: str, conflicts: Optional[list[dict[str, Any]]] = None) -> Curat
             version=version,
             conflicts=conflicts,
             previous=previous,
+            ckm_store=_ckm_store(run_id),
         )
     except LLMError as exc:
         state["status"] = "failed"
@@ -288,6 +303,7 @@ def verify(run_id: str) -> CurationState:
         rules=state.get("rules", ""),
         finding_store=FindingStore(run_id=run_id, base_dir=get_settings().data_dir),
         df_current=df_final,
+        ckm_store=_ckm_store(run_id),
     )
     if is_cancelled(run_id):
         return _require(run_id)

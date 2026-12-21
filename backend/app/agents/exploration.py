@@ -256,8 +256,14 @@ def explore(
     profile: dict[str, Any],
     rules: str,
     df: Any,
+    ckm_store: Any = None,
 ) -> Findings:
-    """Run the exploration agent and return the confirmed findings."""
+    """Run the exploration agent and return the confirmed findings.
+
+    When ``ckm_store`` is provided, confirmed findings are upserted into the
+    canonical CurationKnowledgeModel so later runs and the planner see the
+    latest evidence.
+    """
     bus.publish_sync(LogEvent(
         run_id=run_id, agent="exploration", action="start",
         detail={"rules_chars": len(rules)},
@@ -314,6 +320,9 @@ def explore(
         finding.validated = finding.id in validation and validation[finding.id]["ok"]
     _mark_missing_columns(confirmed, profile)
 
+    if ckm_store is not None:
+        _sync_findings_to_ckm(run_id, confirmed, ckm_store)
+
     result = Findings(run_id=run_id, findings=confirmed, summary=summary, rules=[rules])
     bus.publish_sync(LogEvent(
         run_id=run_id, agent="exploration", action="finished",
@@ -324,3 +333,71 @@ def explore(
         },
     ))
     return result
+
+
+_SEVERITY_TO_CONFIDENCE = {"high": 0.9, "medium": 0.6, "low": 0.3}
+
+_CATEGORY_TO_ISSUE_TYPE = {
+    "nulls": "missing_value",
+    "duplicates": "duplicate",
+    "format": "format_violation",
+    "outliers": "outlier",
+}
+
+
+def _to_curation_finding(finding: Finding) -> "CurationFinding":
+    """Convert an agent-schema finding into a curation-domain finding."""
+    from app.curation.findings import Finding as CurationFinding, Observation
+
+    column = finding.columns[0] if finding.columns else ""
+    issue_type = _CATEGORY_TO_ISSUE_TYPE.get(finding.category, "other")
+    confidence = _SEVERITY_TO_CONFIDENCE.get(finding.severity, 0.6)
+    evidence = finding.evidence or finding.description
+    return CurationFinding(
+        id=finding.id,
+        column=column,
+        issue_type=issue_type,
+        issue_confidence=confidence,
+        observations=[Observation(value=(evidence or "")[:200], count=1)],
+        evidence=evidence,
+    )
+
+
+def _sync_findings_to_ckm(run_id: str, findings: list[Finding], ckm_store: Any) -> None:
+    """Upsert confirmed findings into the canonical CKM.
+
+    ``add_finding`` is idempotent (it ignores an existing id), so a finding
+    that already exists is updated instead — the CKM must mirror the latest
+    evidence from the most recent exploration run.
+    """
+    from app.curation.knowledge_model import CurationKnowledgeModel
+
+    def _apply(ckm: CurationKnowledgeModel) -> None:
+        for finding in findings:
+            curation_finding = _to_curation_finding(finding)
+            existing = ckm.get_finding(curation_finding.id)
+            if existing is not None:
+                ckm.update_finding(
+                    curation_finding.id,
+                    issue_confidence=curation_finding.issue_confidence,
+                    evidence=curation_finding.evidence,
+                    observations=curation_finding.observations,
+                )
+            else:
+                ckm.add_finding(curation_finding)
+
+    try:
+        ckm_store.update(_apply)
+    except Exception as exc:  # noqa: BLE001 - CKM sync must not break exploration
+        bus.publish_sync(LogEvent(
+            run_id=run_id, agent="exploration", action="ckm_sync_error", level="warn",
+            detail={"error": str(exc)},
+        ))
+
+
+class ExplorationAgent:
+    """Class facade over :func:`explore` for programmatic use."""
+
+    def run(self, run_id: str, profile: dict[str, Any], rules: str, df: Any,
+            ckm_store: Any = None) -> Findings:
+        return explore(run_id, profile, rules, df, ckm_store=ckm_store)

@@ -520,6 +520,7 @@ def verify(
     execution_status: str = "completed",
     finding_store: Optional["FindingStore"] = None,
     df_current: Optional[pd.DataFrame] = None,
+    ckm_store: Any = None,
 ) -> VerificationResult:
     """Run all three layers and return the verdict.
 
@@ -527,6 +528,9 @@ def verify(
     two extra layers run against the live working dataset: applied corrections
     must actually hold in ``df_current`` (fail + conflict otherwise), and
     open/deferred findings surface as ``not_resolved`` warnings.
+
+    ``ckm_store`` (v2 Phase 3, Task 20) wires the canonical CKM through
+    verification; cross-column rules from the CKM are evaluated in Task 22.
     """
     bus.publish_sync(LogEvent(
         run_id=run_id, agent="verification", action="start",
@@ -605,3 +609,13 @@ def verify(
         detail={"passed": passed, "conflicts": len(conflicts), "checks": len(checks)},
     ))
     return result
+
+
+class VerificationAgent:
+    """Class facade over :func:`verify` for programmatic use."""
+
+    def verify(self, run_id: str, findings: Findings, workflow: Workflow,
+               df_original: pd.DataFrame, df_final: pd.DataFrame,
+               ckm_store: Any = None, **kwargs: Any) -> VerificationResult:
+        return verify(run_id, findings, workflow, df_original, df_final,
+                      ckm_store=ckm_store, **kwargs)

@@ -991,7 +991,7 @@ def test_cancel_during_explore_skips_plan(client):
     ds = client.post("/api/datasets/upload", files=files).json()
     findings = Findings(run_id="x", findings=[])
 
-    def explore_then_cancel(run_id, profile, rules, df):
+    def explore_then_cancel(run_id, profile, rules, df, ckm_store=None):
         orchestrator.cancel(run_id)
         return findings
 
@@ -1061,3 +1061,146 @@ def test_stale_worker_save_does_not_overwrite_cancel(client):
     orchestrator._save(stale)
     state = orchestrator.load(run_id)
     assert state["status"] == "cancelled"
+
+
+# --- Task 20: agents read and write the canonical CKM -----------------------
+
+
+def _propose_payload(finding_id: str, severity: str) -> str:
+    return json.dumps({
+        "summary": "one format finding",
+        "findings": [{
+            "id": finding_id,
+            "category": "format",
+            "severity": severity,
+            "columns": ["host"],
+            "description": "host values are not canonical",
+            "evidence": "human vs Human",
+        }],
+        "validation_scripts": [],
+    })
+
+
+def test_exploration_updates_ckm_on_second_run(monkeypatch, tmp_path):
+    from app.agents.exploration import explore
+    from app.curation.ckm_store import CKMStore
+    from app.curation.knowledge_model import CurationKnowledgeModel
+
+    store = CKMStore(run_id="r1", base_dir=str(tmp_path))
+    store.save(CurationKnowledgeModel(run_id="r1", dataset_entity="d.csv"))
+
+    monkeypatch.setattr(
+        "app.agents.exploration.complete_text",
+        lambda *a, **kw: "",
+    )
+
+    def fake_complete(system, user, temperature=0.0):
+        # Calls alternate: propose, confirm, propose, confirm.
+        if fake_complete.calls % 2 == 0:
+            payload = _propose_payload("F-001", "high" if fake_complete.calls < 2 else "low")
+        else:
+            payload = json.dumps({"findings": [{"id": "F-001", "keep": True}]})
+        fake_complete.calls += 1
+        return payload
+
+    fake_complete.calls = 0
+    monkeypatch.setattr(
+        "app.agents.exploration.complete_text", fake_complete
+    )
+
+    df = pd.DataFrame({"host": ["human"]})
+    profile = {"columns": [{
+        "name": "host", "inferred_kind": "string", "null_ratio": 0.0,
+        "distinct_count": 1, "sample_values": ["human"],
+    }]}
+    explore("r1", profile, "rules", df, ckm_store=store)
+    explore("r1", profile, "rules", df, ckm_store=store)
+
+    reloaded = store.load()
+    assert reloaded is not None
+    assert [f.id for f in reloaded.findings] == ["F-001"]
+    # Second run's severity (low) wins — the CKM mirrors the latest evidence.
+    assert reloaded.get_finding("F-001").issue_confidence == 0.3
+    assert reloaded.ckm_revision >= 1
+
+
+def test_planner_reads_prioritised_findings(monkeypatch, tmp_path):
+    from app.agents.planner import plan
+    from app.curation.ckm_store import CKMStore
+    from app.curation.findings import Finding as CurationFinding, Observation
+    from app.curation.knowledge_model import CurationKnowledgeModel
+
+    store = CKMStore(run_id="r1", base_dir=str(tmp_path))
+    ckm = CurationKnowledgeModel(run_id="r1", dataset_entity="d.csv")
+    ckm.add_finding(CurationFinding(
+        id="F-HIGH", column="host", issue_type="format_violation",
+        issue_confidence=0.2,  # derived priority 0.8
+        observations=[Observation(value="human", count=1)],
+    ))
+    ckm.add_finding(CurationFinding(
+        id="F-LOW", column="host", issue_type="other",
+        issue_confidence=0.9,  # derived priority 0.1
+        observations=[Observation(value="x", count=1)],
+    ))
+    store.save(ckm)
+
+    captured = {}
+
+    def fake_complete(system, user, temperature=0.0):
+        captured["prompt"] = user
+        return json.dumps({
+            "notes": "ok",
+            "rule_conflicts": [],
+            "steps": [{
+                "id": "s1", "order": 1, "operation": "trim_whitespace",
+                "columns": ["host"], "params": {}, "description": "Trim",
+            }],
+        })
+
+    monkeypatch.setattr("app.agents.planner.complete_text", fake_complete)
+
+    profile = {"columns": [{
+        "name": "host", "inferred_kind": "string", "null_ratio": 0.0,
+        "distinct_count": 1, "sample_values": ["human"],
+    }]}
+    plan("r1", profile, Findings(run_id="r1"), "rules", ckm_store=store)
+
+    prompt = captured["prompt"]
+    assert "F-HIGH" in prompt
+    assert "F-LOW" in prompt
+    # Higher-priority finding is presented to the LLM first.
+    assert prompt.index("F-HIGH") < prompt.index("F-LOW")
+
+
+def test_verification_accepts_ckm_store(monkeypatch, tmp_path):
+    from app.agents.verification import verify
+    from app.curation.ckm_store import CKMStore
+    from app.curation.knowledge_model import (
+        ColumnDefinition,
+        CrossColumnRuleRef,
+        CurationKnowledgeModel,
+    )
+
+    store = CKMStore(run_id="r1", base_dir=str(tmp_path))
+    ckm = CurationKnowledgeModel(run_id="r1", dataset_entity="d.csv")
+    ckm.columns.append(ColumnDefinition(
+        name="host",
+        cross_column_rules=[CrossColumnRuleRef(
+            rule_id="R-1", description="host implies source",
+            rule_type="implies", columns=["host", "source"], severity="warn",
+        )],
+    ))
+    store.save(ckm)
+
+    monkeypatch.setattr(
+        "app.agents.verification.complete_text",
+        lambda *a, **kw: '{"status": "pass", "message": "clean", "evidence": ""}',
+    )
+
+    df = pd.DataFrame({"host": ["human"], "source": ["lab"]})
+    report = verify(
+        "r1", Findings(run_id="r1"), _workflow(_step(columns=["host"])),
+        df, df.copy(), ckm_store=store, df_current=df,
+    )
+    assert report is not None
+    assert report.overall in ("pass", "warn")

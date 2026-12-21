@@ -457,12 +457,16 @@ def plan(
     version: int = 1,
     conflicts: Optional[list[dict[str, Any]]] = None,
     previous: Optional[Workflow] = None,
+    ckm_store: Any = None,
 ) -> Workflow:
     """Produce a workflow for a run.
 
     On a re-plan, pass ``conflicts`` (the verification failures) and ``previous``
     (the workflow that failed). The planner then repairs that workflow instead of
     starting over, which is both cheaper and far more likely to converge.
+
+    When ``ckm_store`` is provided, the canonical CKM's prioritised findings are
+    appended to the prompt so the planner plans against the latest evidence.
     """
     bus.publish_sync(LogEvent(
         run_id=run_id, agent="planner", action="start",
@@ -476,6 +480,7 @@ def plan(
     else:
         system = _system(SYSTEM_PROMPT)
         user = _build_prompt(profile, findings.findings, rules)
+    user += _build_ckm_block(run_id, ckm_store)
     workflow, _ = _generate(
         run_id=run_id,
         system=system,
@@ -541,3 +546,44 @@ def revise(
         detail={"steps": len(revised.steps), "version": revised.version},
     ))
     return revised, reply
+
+
+def _build_ckm_block(run_id: str, ckm_store: Any) -> str:
+    """Render the CKM's prioritised findings as a prompt block (may be empty)."""
+    if ckm_store is None:
+        return ""
+    try:
+        ckm = ckm_store.load()
+    except Exception:  # noqa: BLE001 - a missing CKM must not break planning
+        return ""
+    if ckm is None:
+        return ""
+    prioritised = ckm.prioritised_findings()
+    if not prioritised:
+        return ""
+    lines = [
+        "Knowledge model findings (prioritised by review priority, "
+        "highest first):"
+    ]
+    for finding in prioritised:
+        priority = (
+            finding.review_priority
+            if finding.review_priority is not None
+            else 1.0 - finding.issue_confidence
+        )
+        lines.append(
+            f"- [{finding.id}] {finding.column or '(dataset)'}: "
+            f"{finding.issue_type} (priority {priority:.2f}, "
+            f"confidence {finding.issue_confidence:.2f})"
+        )
+        if finding.evidence:
+            lines.append(f"  evidence: {finding.evidence[:200]}")
+    return "\n\n" + "\n".join(lines)
+
+
+class PlannerAgent:
+    """Class facade over :func:`plan` for programmatic use."""
+
+    def run(self, run_id: str, profile: dict[str, Any], findings: Findings,
+            rules: str, ckm_store: Any = None, **kwargs: Any) -> Workflow:
+        return plan(run_id, profile, findings, rules, ckm_store=ckm_store, **kwargs)

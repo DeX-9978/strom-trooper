@@ -85,7 +85,7 @@ class ReferenceStore:
                 )
             except (json.JSONDecodeError, OSError, ValueError):
                 continue
-        return vocabs
+        return sorted(vocabs, key=lambda v: v.name)
 
     def _save(self, vocab: ReferenceVocabulary) -> None:
         self.dir.mkdir(parents=True, exist_ok=True)
