@@ -16,7 +16,9 @@ PARAM_SCHEMA = {
 
 
 def apply(df: pd.DataFrame, params: dict) -> tuple[pd.DataFrame, dict]:
-    subset = params.get("columns") or None
+    # _rid is a unique per-row identity column; including it in the default
+    # subset would make dedup a silent no-op (v2 Phase 1, Task 1).
+    subset = params.get("columns") or [c for c in df.columns if c != "_rid"]
     keep = params.get("keep", "first")
     out = df.drop_duplicates(subset=subset, keep=keep).copy()
     return out, finalize_stats(df, out, 0)

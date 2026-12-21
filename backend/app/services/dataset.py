@@ -65,7 +65,12 @@ def _normalize(df: pd.DataFrame) -> pd.DataFrame:
 
 
 def load_dataframe(source: Path | io.BytesIO, fmt: str) -> pd.DataFrame:
-    """Load a file or in-memory buffer into a normalized string-dtype DataFrame."""
+    """Load a file or in-memory buffer into a normalized string-dtype DataFrame.
+
+    Every loaded frame gets a persistent ``_rid`` record identity column
+    (v2 Phase 1, Task 1). Existing ``_rid`` values are preserved so parquet
+    round-trips keep stable record ids.
+    """
     if fmt == "csv":
         df = pd.read_csv(source, dtype=str, keep_default_na=False, na_values=[""], encoding="utf-8-sig")
     elif fmt == "tsv":
@@ -80,7 +85,15 @@ def load_dataframe(source: Path | io.BytesIO, fmt: str) -> pd.DataFrame:
         df = pd.read_excel(source, sheet_name=0, engine="openpyxl")
     else:
         raise UnsupportedFormatError(f"Unknown format: {fmt}")
-    return _normalize(df)
+    df = _normalize(df)
+    if "_rid" not in df.columns:
+        df.insert(0, "_rid", [f"r_{uuid.uuid4().hex[:12]}" for _ in range(len(df))])
+    return df
+
+
+def strip_rid(df: pd.DataFrame) -> pd.DataFrame:
+    """Return a copy of ``df`` without the internal ``_rid`` column."""
+    return df.drop(columns=["_rid"], errors="ignore").copy()
 
 
 def save_dataset(filename: str, content: bytes) -> tuple[str, pd.DataFrame, str]:

@@ -18,7 +18,7 @@ from fastapi.responses import Response, StreamingResponse
 from app.agents import orchestrator
 from app.agents.schemas import Findings, Workflow, validate_workflow
 from app.services import run_state
-from app.services.dataset import DatasetNotFoundError, load_dataset
+from app.services.dataset import DatasetNotFoundError, load_dataset, strip_rid
 from app.services.profiler import profile
 from app.services.run_logger import RunLogger
 
@@ -250,7 +250,7 @@ def export(run_id: str, kind: str):
 
     if kind in ("csv", "tsv"):
         sep = "," if kind == "csv" else "\t"
-        body = df.fillna("").to_csv(sep=sep, index=False).encode("utf-8")
+        body = strip_rid(df).fillna("").to_csv(sep=sep, index=False).encode("utf-8")
         return Response(
             body,
             media_type="text/csv",
@@ -258,7 +258,7 @@ def export(run_id: str, kind: str):
         )
     if kind == "xlsx":
         buf = io.BytesIO()
-        df.fillna("").to_excel(buf, index=False, engine="openpyxl")
+        strip_rid(df).fillna("").to_excel(buf, index=False, engine="openpyxl")
         return Response(
             buf.getvalue(),
             media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",

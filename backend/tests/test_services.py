@@ -1,6 +1,8 @@
 """Tests for profiler, dataset service, planner schema, redaction, diff (TASK-052)."""
+import io
 import os
 import time
+from unittest.mock import patch
 
 import pandas as pd
 import pytest
@@ -13,9 +15,43 @@ from app.services.dataset import (
     load_dataset,
     save_dataset,
 )
+from app.agents.schemas import Finding, Findings, Workflow, WorkflowStep
 from app.services.diff import compute_diff
 from app.services.profiler import profile
 from app.services.redaction import Pseudonymizer, data_block, redact_for_llm, sanitize_for_prompt
+
+
+def _workflow(*steps):
+    return Workflow(run_id="x", steps=[WorkflowStep.model_validate(s) for s in steps])
+
+
+def _step(**overrides):
+    base = {
+        "id": "s1",
+        "order": 1,
+        "operation": "trim_whitespace",
+        "columns": ["name"],
+        "params": {},
+        "description": "Trim whitespace",
+    }
+    base.update(overrides)
+    return base
+
+
+def _client_fixture(tmp_path, monkeypatch):
+    """Reuse the API client fixture from test_api_and_agents for export tests."""
+    from tests.test_api_and_agents import client as api_client
+
+    yield from api_client._fixture_function(tmp_path, monkeypatch)
+
+
+client = pytest.fixture(scope="function")(_client_fixture)
+
+
+def _start_run(client, findings, workflow, rules="Trim names."):
+    from tests.test_api_and_agents import _start_run as _api_start_run
+
+    return _api_start_run(client, findings, workflow, rules)
 
 
 @pytest.fixture
@@ -54,7 +90,7 @@ def test_save_dataset_stores_parquet_without_uploads_dir(tmp_path, monkeypatch):
         assert (tmp_path / "data" / "datasets" / f"{dataset_id}.parquet").exists()
         assert not (tmp_path / "data" / "uploads").exists()
         loaded = load_dataset(dataset_id)
-        assert list(loaded.columns) == ["a", "b"]
+        assert list(loaded.columns) == ["_rid", "a", "b"]
         assert str(loaded["a"].dtype) == "string"
         assert pd.isna(loaded["b"].iloc[1])
     finally:
@@ -162,3 +198,92 @@ def test_diff_rows_removed(df):
     df2 = df.iloc[1:].copy()
     diff = compute_diff(df, df2, {"steps": []})
     assert diff.rows_removed == 1
+
+
+# --- _rid persistent record identity (v2 Phase 1, Task 1) -------------------
+
+
+def test_load_dataframe_injects_rid(tmp_path):
+    p = tmp_path / "t.csv"
+    p.write_text("a,b\n1,x\n2,y\n", encoding="utf-8")
+    df = load_dataframe(p, "csv")
+    assert "_rid" in df.columns
+    assert df.columns[0] == "_rid"
+    assert len(df["_rid"]) == 2
+    assert df["_rid"].nunique() == 2
+    assert all(str(v).startswith("r_") for v in df["_rid"])
+
+
+def test_load_dataframe_preserves_existing_rid(tmp_path):
+    p = tmp_path / "t.csv"
+    p.write_text("_rid,a\nr_existing,1\n", encoding="utf-8")
+    df = load_dataframe(p, "csv")
+    assert list(df["_rid"]) == ["r_existing"]
+
+
+def test_rid_survives_parquet_roundtrip(tmp_path, monkeypatch):
+    monkeypatch.setenv("DATA_DIR", str(tmp_path / "data"))
+    from app.core.config import get_settings
+
+    get_settings.cache_clear()
+    try:
+        dataset_id, df, _fmt = save_dataset("t.csv", b"a,b\n1,x\n2,y\n")
+        loaded = load_dataset(dataset_id)
+        assert "_rid" in loaded.columns
+        assert list(loaded["_rid"]) == list(df["_rid"])
+    finally:
+        get_settings.cache_clear()
+
+
+def test_strip_rid_removes_only_rid():
+    from app.services.dataset import strip_rid
+
+    df = pd.DataFrame({"_rid": ["r_1", "r_2"], "a": ["1", "2"]})
+    out = strip_rid(df)
+    assert list(out.columns) == ["a"]
+    assert list(out["a"]) == ["1", "2"]
+    # original frame untouched
+    assert "_rid" in df.columns
+
+
+def test_strip_rid_noop_without_rid():
+    from app.services.dataset import strip_rid
+
+    df = pd.DataFrame({"a": ["1"]})
+    out = strip_rid(df)
+    assert list(out.columns) == ["a"]
+
+
+def test_export_strips_rid(client):
+    from tests.test_api_and_agents import _start_run as _api_start_run
+    from tests.test_api_and_agents import _wait_settled as _api_wait_settled
+
+    findings = Findings(run_id="x", findings=[
+        Finding(id="f1", category="duplicates", severity="high", description="dupes"),
+    ])
+    workflow = _workflow(_step(operation="drop_duplicates", columns=[], addresses=["f1"]))
+    run_id, _state = _api_start_run(client, findings, workflow, "Remove duplicate rows.")
+    assert client.post(f"/api/runs/{run_id}/plan/approve").status_code == 200
+    state = _api_wait_settled(client, run_id)
+    assert state["status"] == "done", state.get("error")
+
+    # Exported CSV must not contain the internal _rid column.
+    r = client.get(f"/api/runs/{run_id}/export/csv")
+    assert r.status_code == 200
+    header = r.content.decode("utf-8-sig").splitlines()[0]
+    assert "_rid" not in header
+    assert "name" in header and "city" in header
+
+    for kind in ("csv", "tsv", "xlsx"):
+        r = client.get(f"/api/runs/{run_id}/export/{kind}")
+        assert r.status_code == 200
+        if kind == "csv":
+            header = r.content.decode("utf-8").splitlines()[0]
+            assert header == "name,city"
+        elif kind == "tsv":
+            header = r.content.decode("utf-8").splitlines()[0]
+            assert header == "name\tcity"
+        else:
+            buf = io.BytesIO(r.content)
+            df = pd.read_excel(buf, engine="openpyxl")
+            assert list(df.columns) == ["name", "city"]
