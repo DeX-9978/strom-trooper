@@ -133,6 +133,110 @@ def test_run_logger_writes_json_lines(tmp_path, monkeypatch):
 # --- verification checks ---------------------------------------------------
 
 
+def test_verification_llm_error_gives_not_verified(monkeypatch):
+    """An LLM outage must surface as not_verified, never as a silent pass."""
+    from app.agents.schemas import Findings
+    from app.agents.verification import verify
+
+    monkeypatch.setattr(
+        "app.agents.verification.complete_text",
+        lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("LLM down")),
+    )
+    findings = Findings(run_id="r1", findings=[
+        Finding(id="f1", category="duplicates", severity="high", description="dupes"),
+    ])
+    df = pd.DataFrame({"name": ["a", "b"]})
+    report = verify("r1", findings, _workflow(_step()), df, df.copy())
+
+    assert report.overall != "pass"
+    assert report.overall in ("not_verified", "partially_verified", "warn", "fail")
+    assert any(c["status"] == "not_verified" for c in report.checks)
+    assert report.passed is True  # not_verified is not a failure; no conflicts
+
+
+def test_verification_clean_dataset_passes(monkeypatch):
+    from app.agents.schemas import Findings
+    from app.agents.verification import verify
+
+    # No findings -> no check-script call; the only LLM call is the review.
+    monkeypatch.setattr(
+        "app.agents.verification.complete_text",
+        lambda *a, **kw: '{"status":"pass","message":"clean","evidence":""}',
+    )
+    findings = Findings(run_id="r1", findings=[])
+    df = pd.DataFrame({"host": ["Human"]})
+    report = verify("r1", findings, _workflow(_step()), df, df.copy())
+
+    assert report.overall == "pass"
+    assert report.passed is True
+
+
+def test_verification_overall_partially_verified(monkeypatch):
+    """A mix of verified and not_verified checks is partially_verified."""
+    from app.agents.schemas import Findings
+    from app.agents.verification import verify
+
+    # Check script succeeds for f1; the semantic review call fails, so only
+    # the review is not_verified while f1's check is verified.
+    responses = iter([
+        '{"checks":[{"finding_id":"f1","code":"print(\'RESULT: PASS\')\\ndf_out = df"}]}',
+    ])
+
+    def fake_complete_text(*a, **kw):
+        return next(responses)
+
+    monkeypatch.setattr("app.agents.verification.complete_text", fake_complete_text)
+    findings = Findings(run_id="r1", findings=[
+        Finding(id="f1", category="duplicates", severity="high", description="dupes"),
+        Finding(id="f2", category="nulls", severity="medium", columns=["name"],
+                description="nulls in name"),
+    ])
+    df = pd.DataFrame({"name": ["a", "b"]})
+    report = verify("r1", findings, _workflow(_step()), df, df.copy())
+
+    assert report.overall == "partially_verified"
+    assert report.passed is True
+
+
+def test_verification_overall_fail_beats_not_verified(monkeypatch):
+    from app.agents.schemas import Findings
+    from app.agents.verification import verify
+
+    monkeypatch.setattr(
+        "app.agents.verification.complete_text",
+        lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("LLM down")),
+    )
+    findings = Findings(run_id="r1", findings=[
+        Finding(id="f1", category="duplicates", severity="high", description="dupes"),
+    ])
+    df = pd.DataFrame({"name": ["a", "a"]})
+    workflow = _workflow(_step(operation="drop_duplicates", columns=[], addresses=["f1"]))
+    report = verify("r1", findings, workflow, df, df.copy())
+
+    assert report.overall == "fail"
+    assert report.passed is False
+
+
+def test_verification_records_execution_status(monkeypatch):
+    from app.agents.schemas import Findings
+    from app.agents.verification import verify
+
+    # Only the review LLM call happens (no findings); it fails -> not_verified.
+    monkeypatch.setattr(
+        "app.agents.verification.complete_text",
+        lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("LLM down")),
+    )
+    findings = Findings(run_id="r1", findings=[])
+    df = pd.DataFrame({"host": ["Human"]})
+    report = verify("r1", findings, _workflow(_step()), df, df.copy(),
+                    execution_status="completed")
+
+    assert report.execution_status == "completed"
+    # Deterministic checks pass; the failed review is not_verified, so the
+    # mix is partially_verified — never "pass".
+    assert report.overall == "partially_verified"
+
+
 def test_deterministic_checks_pass():
     df = pd.DataFrame({"name": ["a", "b"], "salary": ["100", "200"]})
     report = deterministic_checks(df, df.copy(), _workflow(_step()))

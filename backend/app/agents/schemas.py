@@ -102,6 +102,11 @@ class VerificationResult(BaseModel):
     # Plain-language explanation of why verification failed and how to fix it.
     explanation: str = ""
     suggestions: list[str] = Field(default_factory=list)
+    # Five-value verification verdict (v2 Phase 1, Task 6). `passed` keeps its
+    # v1 meaning (no fails, no conflicts) so the orchestrator is unaffected.
+    overall: Literal["pass", "fail", "warn", "not_verified", "partially_verified"] = "pass"
+    # Execution outcome recorded separately from verification (v2 Phase 1).
+    execution_status: Literal["pending", "running", "completed", "failed"] = "completed"
 
 
 def _coerce(model: type[BaseModel], value: Any) -> tuple[Any, list[str]]:

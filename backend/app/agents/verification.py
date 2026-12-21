@@ -251,12 +251,21 @@ def _run_finding_checks(
             CHECK_PROMPT.format(data_block_rule=DATA_BLOCK_RULE), user, temperature=0.0
         )
         payload = extract_json(raw)
-    except LLMError as exc:
+    except Exception as exc:  # LLM outage must surface, never silently pass
         bus.publish_sync(LogEvent(
             run_id=run_id, agent="verification", action="check_scripts_failed", level="warn",
             detail={"error": str(exc)},
         ))
-        return [], []
+        checks = [
+            {
+                "id": finding.id,
+                "status": "not_verified",
+                "message": finding.description,
+                "evidence": f"LLM unavailable: {exc}",
+            }
+            for finding in findings[:MAX_CHECK_SCRIPTS]
+        ]
+        return checks, []
 
     scripts = {
         str(item.get("finding_id")): str(item.get("code") or "")
@@ -354,14 +363,14 @@ def _semantic_review(
             "message": str(payload.get("message", ""))[:500],
             "evidence": str(payload.get("evidence", ""))[:500],
         }
-    except LLMError as exc:
+    except Exception as exc:  # LLM outage must surface, never silently pass
         bus.publish_sync(LogEvent(
             run_id=run_id, agent="verification", action="review_unavailable", level="warn",
             detail={"error": str(exc)},
         ))
         return {
             "id": "semantic_review",
-            "status": "warn",
+            "status": "not_verified",
             "message": f"LLM review unavailable: {exc}",
             "evidence": "",
         }
@@ -417,12 +426,32 @@ def _explain_failure(
             if isinstance(item, (str, int, float)) and str(item).strip()
         ][:6]
         return explanation, suggestions
-    except LLMError as exc:
+    except Exception as exc:  # explanation is best-effort; never crash the run
         bus.publish_sync(LogEvent(
             run_id=run_id, agent="verification", action="explain_unavailable", level="warn",
             detail={"error": str(exc)},
         ))
         return "", []
+
+
+def _overall_status(checks: list[dict[str, Any]]) -> str:
+    """Five-value overall from check statuses (v2 Phase 1, Task 6).
+
+    Any fail -> fail; all not_verified -> not_verified; a mix of verified and
+    not_verified -> partially_verified; any warn -> warn; else pass. An empty
+    check list means nothing was verified.
+    """
+    if not checks:
+        return "not_verified"
+    statuses = [c.get("status") for c in checks]
+    if "fail" in statuses:
+        return "fail"
+    not_verified = [s for s in statuses if s == "not_verified"]
+    if not_verified:
+        return "not_verified" if len(not_verified) == len(statuses) else "partially_verified"
+    if "warn" in statuses:
+        return "warn"
+    return "pass"
 
 
 def verify(
@@ -433,6 +462,7 @@ def verify(
     df_final: pd.DataFrame,
     profile_final: Optional[dict[str, Any]] = None,
     rules: str = "",
+    execution_status: str = "completed",
 ) -> VerificationResult:
     """Run all three layers and return the verdict."""
     bus.publish_sync(LogEvent(
@@ -497,6 +527,8 @@ def verify(
         summary=summary,
         explanation=explanation,
         suggestions=suggestions,
+        overall=_overall_status(checks),
+        execution_status=execution_status,
     )
     bus.publish_sync(LogEvent(
         run_id=run_id, agent="verification", action="finished",
