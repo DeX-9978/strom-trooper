@@ -15,8 +15,9 @@ from pydantic import BaseModel, Field
 CorrectionStatus = Literal["pending_review", "accepted", "rejected", "modified", "applied", "reverted"]
 FindingStatus = Literal["open", "accepted", "rejected", "deferred", "intentional", "applied"]
 IssueType = Literal[
-    "inconsistent_values", "invalid_vocabulary_value", "missing_value",
-    "format_violation", "outlier", "duplicate", "cross_column_violation", "other",
+    "inconsistent_values", "invalid_vocabulary_value", "non_canonical_value",
+    "missing_value", "format_violation", "outlier", "duplicate",
+    "cross_column_violation", "other",
 ]
 
 

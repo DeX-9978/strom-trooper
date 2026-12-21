@@ -1204,3 +1204,47 @@ def test_verification_accepts_ckm_store(monkeypatch, tmp_path):
     )
     assert report is not None
     assert report.overall in ("pass", "warn")
+
+
+# --- Task 21: reference-backed finding generation ---------------------------
+
+
+def test_explorer_generates_vocab_finding_for_invalid_value(tmp_path):
+    from app.agents.exploration import ExplorationAgent
+    from app.curation.knowledge_model import CurationKnowledgeModel
+    from app.curation.reference_store import ReferenceStore
+
+    csv = tmp_path / "proteins.csv"
+    csv.write_text("canonical\nHA\nNA\n")
+    store = ReferenceStore(base_dir=str(tmp_path))
+    vocab = store.upload("proteins", str(csv))
+    store.bind(vocab.id, "protein")
+
+    df = pd.DataFrame({"protein": ["HA", "NA", "INVALID"]})
+    ckm = CurationKnowledgeModel(run_id="r1", dataset_entity="d.csv")
+    agent = ExplorationAgent()
+    findings = agent.check_against_references(df, store, ckm)
+    invalid = [f for f in findings if f.issue_type == "invalid_vocabulary_value"]
+    assert len(invalid) >= 1
+    assert any("INVALID" in str(f.observations) for f in invalid)
+    assert ckm.get_finding(invalid[0].id) is not None  # was added to CKM
+
+
+def test_explorer_generates_non_canonical_finding_for_alias(tmp_path):
+    from app.agents.exploration import ExplorationAgent
+    from app.curation.knowledge_model import CurationKnowledgeModel
+    from app.curation.reference_store import ReferenceStore
+
+    csv = tmp_path / "hosts.csv"
+    csv.write_text("canonical,aliases\nHuman,human|Homo sapiens\n")
+    store = ReferenceStore(base_dir=str(tmp_path))
+    vocab = store.upload("hosts", str(csv))
+    store.bind(vocab.id, "host")
+
+    df = pd.DataFrame({"host": ["Homo sapiens", "Human"]})
+    ckm = CurationKnowledgeModel(run_id="r1", dataset_entity="d.csv")
+    agent = ExplorationAgent()
+    findings = agent.check_against_references(df, store, ckm)
+    nc = [f for f in findings if f.issue_type == "non_canonical_value"]
+    assert len(nc) >= 1
+    assert nc[0].proposed_corrections[0].correction_confidence == 0.9

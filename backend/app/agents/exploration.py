@@ -13,8 +13,11 @@ from __future__ import annotations
 import json
 from typing import Any
 
+import pandas as pd
+
 from app.agents.schemas import Finding, Findings
 from app.core.llm import LLMError, complete_text, extract_json
+from app.curation.findings import Finding as CurationFinding, Observation
 from app.ops.registry import OPERATION_NAMES
 from app.services.event_bus import LogEvent, bus
 from app.services.redaction import (
@@ -337,6 +340,12 @@ def explore(
 
 _SEVERITY_TO_CONFIDENCE = {"high": 0.9, "medium": 0.6, "low": 0.3}
 
+
+def _stable_hash(text: str) -> str:
+    import hashlib
+
+    return hashlib.sha1(text.encode("utf-8")).hexdigest()[:8]
+
 _CATEGORY_TO_ISSUE_TYPE = {
     "nulls": "missing_value",
     "duplicates": "duplicate",
@@ -401,3 +410,76 @@ class ExplorationAgent:
     def run(self, run_id: str, profile: dict[str, Any], rules: str, df: Any,
             ckm_store: Any = None) -> Findings:
         return explore(run_id, profile, rules, df, ckm_store=ckm_store)
+
+    def check_against_references(self, df: Any, reference_store: Any,
+                                 ckm: Any) -> list["CurationFinding"]:
+        """Check bound column values against reference vocabularies.
+
+        Invalid values become ``invalid_vocabulary_value`` findings (high
+        confidence); alias matches become ``non_canonical_value`` findings with
+        a proposed standardisation correction. Every finding is added to the
+        CKM so the canonical state reflects reference-backed evidence.
+        """
+        from app.curation.findings import Correction
+
+        produced: list[CurationFinding] = []
+        try:
+            vocabs = reference_store.list()
+        except Exception:  # noqa: BLE001 - reference checks must not break exploration
+            return produced
+        for vocab in vocabs:
+            for column in vocab.column_bindings:
+                if column not in getattr(df, "columns", []):
+                    continue
+                for value in pd.unique(df[column].dropna()):
+                    text = str(value)
+                    if not text.strip():
+                        continue
+                    result = reference_store.lookup(vocab.id, text)
+                    if not result.found:
+                        finding = CurationFinding(
+                            id=f"VOC-{vocab.id[:8]}-{column}-{_stable_hash(text)}",
+                            column=column,
+                            issue_type="invalid_vocabulary_value",
+                            issue_confidence=0.95,
+                            observations=[Observation(value=text, count=1)],
+                            evidence=(
+                                f"'{text}' is not in vocabulary '{vocab.name}'"
+                            ),
+                        )
+                        produced.append(finding)
+                        ckm.add_finding(finding)
+                        continue
+                    if result.match_type == "alias":
+                        correction_confidence = 0.9
+                        issue_confidence = 0.6
+                    elif result.match_type == "normalized":
+                        correction_confidence = 0.85
+                        issue_confidence = 0.6
+                    else:
+                        continue  # exact match — nothing to report
+                    finding = CurationFinding(
+                        id=f"VOC-{vocab.id[:8]}-{column}-{_stable_hash(text)}",
+                        column=column,
+                        issue_type="non_canonical_value",
+                        issue_confidence=issue_confidence,
+                        observations=[Observation(value=text, count=1)],
+                        evidence=(
+                            f"'{text}' matches alias of canonical "
+                            f"'{result.canonical}' in vocabulary '{vocab.name}'"
+                        ),
+                        proposed_corrections=[Correction(
+                            finding_id="",  # set below once the id is known
+                            action="map_value",
+                            mapping={text: result.canonical or text},
+                            reasoning=(
+                                f"Standardise '{text}' to canonical "
+                                f"'{result.canonical}'"
+                            ),
+                            correction_confidence=correction_confidence,
+                        )],
+                    )
+                    finding.proposed_corrections[0].finding_id = finding.id
+                    produced.append(finding)
+                    ckm.add_finding(finding)
+        return produced
