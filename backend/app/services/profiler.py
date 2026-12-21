@@ -44,6 +44,8 @@ class ColumnProfile(BaseModel):
     top_value_frequencies: list[dict[str, Any]] = Field(default_factory=list)
     detected_date_formats: list[str] = Field(default_factory=list)
     detected_outliers_hint: list[str] = Field(default_factory=list)
+    sample_seed_used: int = 42
+    sampled_from_full: bool = False
 
 
 class DatasetProfile(BaseModel):
@@ -54,18 +56,21 @@ class DatasetProfile(BaseModel):
     sample_seed: int
     sample_fraction: float = 1.0
     profiled_row_count: int
+    exact_null_counts: dict[str, int] = Field(default_factory=dict)
+    relationships: list[dict[str, Any]] = Field(default_factory=list)
 
 
-def _infer_kind(s: pd.Series) -> str:
+def _infer_kind(s: pd.Series, sample_seed: int = 42) -> str:
     """Kind inference tolerant of a minority of malformed values (TASK-011).
 
     A column is typed when >=80% of non-null values match the pattern; the
     remaining values are treated as dirty data the curation ops will fix.
+    Uses a seeded random sample so sorted/biased row order cannot skew typing.
     """
     non_null = s[~_null_mask(s)]
     if non_null.empty:
         return "text"
-    sample = non_null.astype(str).head(1000)
+    sample = non_null.astype(str).sample(min(1_000, len(non_null)), random_state=sample_seed)
     if sample.str.match(_BOOL_RE).mean() > 0.95:
         return "boolean"
     if sample.str.match(_ID_RE).mean() > 0.9 and sample.nunique() > len(sample) * 0.9:
@@ -109,28 +114,68 @@ def _outlier_hint(s: pd.Series, kind: str) -> list[str]:
     return [str(v) for v in outliers.unique()[:5]]
 
 
-def profile(df: pd.DataFrame, sample_seed: int = 42) -> DatasetProfile:
-    """Profile a string-dtype DataFrame; seeded random sample above 100k rows."""
-    row_count = len(df)
-    sample_fraction = 1.0
-    if row_count > PROFILE_SAMPLE_ROWS:
-        df = df.sample(n=PROFILE_SAMPLE_ROWS, random_state=sample_seed)
-        sample_fraction = PROFILE_SAMPLE_ROWS / row_count
-
-    duplicate_row_count = int(df.duplicated().sum())
-    columns: list[ColumnProfile] = []
+def _find_relationships(df: pd.DataFrame, sample_seed: int = 42) -> list[dict[str, Any]]:
+    """Correlation pairs from a seeded random sample (not a head slice)."""
+    numeric = pd.DataFrame()
     for col in df.columns:
-        s = df[col]
+        numeric[col] = pd.to_numeric(
+            df[col].astype("string").str.replace(r"[$,€£]|,(?=\d{3})", "", regex=True).str.strip(),
+            errors="coerce",
+        )
+    numeric = numeric.dropna(axis=1, how="all").dropna(axis=0)
+    if numeric.shape[1] < 2 or len(numeric) < 10:
+        return []
+    sample = numeric.sample(min(10_000, len(numeric)), random_state=sample_seed)
+    corr = sample.corr()
+    relationships: list[dict[str, Any]] = []
+    cols = list(corr.columns)
+    for i, a in enumerate(cols):
+        for b in cols[i + 1:]:
+            r = corr.loc[a, b]
+            if pd.notna(r) and abs(r) >= 0.7:
+                relationships.append({
+                    "columns": [a, b],
+                    "correlation": round(float(r), 4),
+                })
+    return relationships
+
+
+def profile(df: pd.DataFrame, sample_seed: int = 42) -> DatasetProfile:
+    """Profile a string-dtype DataFrame.
+
+    Exact statistics (row count, duplicate count, null counts) are computed on
+    the full frame; only inference and analysis use a seeded random sample
+    above PROFILE_SAMPLE_ROWS rows (v2 Phase 1, Task 3).
+    """
+    row_count = len(df)
+
+    # Exact statistics — always on the full frame.
+    duplicate_row_count = int(df.duplicated().sum())
+    exact_null_counts = {str(col): int(_null_mask(df[col]).sum()) for col in df.columns}
+
+    # Working sample for inference and analysis.
+    sampled_from_full = False
+    if row_count > PROFILE_SAMPLE_ROWS:
+        df_sample = df.sample(n=PROFILE_SAMPLE_ROWS, random_state=sample_seed)
+        sample_fraction = PROFILE_SAMPLE_ROWS / row_count
+        sampled_from_full = True
+    else:
+        df_sample = df
+        sample_fraction = 1.0
+
+    columns: list[ColumnProfile] = []
+    for col in df_sample.columns:
+        s = df_sample[col]
         null_mask = _null_mask(s)
         non_null = s[~null_mask]
-        kind = _infer_kind(s)
+        kind = _infer_kind(s, sample_seed)
         top = non_null.value_counts().head(10)
         columns.append(
             ColumnProfile(
                 name=str(col),
                 inferred_kind=kind,
-                null_count=int(null_mask.sum()),
-                null_ratio=round(float(null_mask.mean()), 6) if row_count else 0.0,
+                null_count=exact_null_counts[str(col)],
+                null_ratio=round(exact_null_counts[str(col)] / row_count, 6) if row_count else 0.0,
                 distinct_count=int(non_null.nunique()),
                 min_length=int(non_null.astype(str).str.len().min()) if len(non_null) else 0,
                 max_length=int(non_null.astype(str).str.len().max()) if len(non_null) else 0,
@@ -138,6 +183,8 @@ def profile(df: pd.DataFrame, sample_seed: int = 42) -> DatasetProfile:
                 top_value_frequencies=[{"value": str(v), "count": int(c)} for v, c in top.items()],
                 detected_date_formats=_detect_date_formats(s) if kind == "date" else [],
                 detected_outliers_hint=_outlier_hint(s, kind),
+                sample_seed_used=sample_seed,
+                sampled_from_full=sampled_from_full,
             )
         )
     return DatasetProfile(
@@ -147,5 +194,7 @@ def profile(df: pd.DataFrame, sample_seed: int = 42) -> DatasetProfile:
         columns=columns,
         sample_seed=sample_seed,
         sample_fraction=round(sample_fraction, 4),
-        profiled_row_count=len(df),
+        profiled_row_count=len(df_sample),
+        exact_null_counts=exact_null_counts,
+        relationships=_find_relationships(df, sample_seed),
     )

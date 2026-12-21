@@ -317,3 +317,41 @@ def test_diff_cell_change_on_matched_records():
     diff = compute_diff(before, after, {"operation": "normalize_case", "columns": ["host"]})
     assert diff.cells_changed == 1
     assert diff.rows_removed == 0
+
+
+# --- profiler exact statistics (v2 Phase 1, Task 3) --------------------------
+
+
+def test_profiler_null_count_on_full_frame():
+    # 200k rows, all nulls in first 100k — sample-based profiler would see 100% null
+    vals = [None] * 100_000 + ["x"] * 100_000
+    df = pd.DataFrame({"host": vals})
+    p = profile(df, sample_seed=42)
+    col = next(c for c in p.columns if c.name == "host")
+    assert col.null_count == 100_000
+    assert abs(col.null_ratio - 0.5) < 0.01
+    assert p.exact_null_counts["host"] == 100_000
+
+
+def test_profiler_kind_inference_avoids_sorted_bias():
+    vals = [None] * 500 + ["Human"] * 300 + ["Avian"] * 200
+    df = pd.DataFrame({"host": vals})
+    p = profile(df)
+    col = next(c for c in p.columns if c.name == "host")
+    assert col.inferred_kind == "text"
+    assert col.distinct_count >= 2
+
+
+def test_profiler_relationship_uses_seeded_sample(monkeypatch):
+    # Relationship analysis must use df.sample(), not df.iloc
+    calls = []
+    original_sample = pd.DataFrame.sample
+
+    def spy_sample(self, *a, **kw):
+        calls.append(kw.get("random_state"))
+        return original_sample(self, *a, **kw)
+
+    monkeypatch.setattr(pd.DataFrame, "sample", spy_sample)
+    df = pd.DataFrame({"a": range(20_000), "b": range(20_000)})
+    profile(df, sample_seed=7)
+    assert 7 in calls
