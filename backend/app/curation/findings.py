@@ -43,5 +43,12 @@ class Finding(BaseModel):
     observations: list[Observation] = Field(default_factory=list)
     evidence: str = ""
     issue_confidence: float
+    review_priority: Optional[float] = Field(
+        default=None,
+        ge=0.0,
+        le=1.0,
+        description="Explicit review-priority score (v2 Phase 3, Task 24); "
+        "falls back to 1 - issue_confidence when absent.",
+    )
     status: FindingStatus = "open"
     proposed_corrections: list[Correction] = Field(default_factory=list)
