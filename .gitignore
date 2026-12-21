@@ -1,0 +1,21 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Node (not used in v1 vanilla frontend, kept for safety)
+node_modules/
+
+# Runtime data
+logs/
+data/
+.env
+
+# OS
+.DS_Store
+Thumbs.db
