@@ -179,7 +179,7 @@ def profile(df: pd.DataFrame, sample_seed: int = 42) -> DatasetProfile:
                 distinct_count=int(non_null.nunique()),
                 min_length=int(non_null.astype(str).str.len().min()) if len(non_null) else 0,
                 max_length=int(non_null.astype(str).str.len().max()) if len(non_null) else 0,
-                sample_values=[str(v) for v in non_null.head(10).tolist()],
+                sample_values=[str(v) for v in non_null.sample(min(10, len(non_null)), random_state=sample_seed).tolist()],
                 top_value_frequencies=[{"value": str(v), "count": int(c)} for v, c in top.items()],
                 detected_date_formats=_detect_date_formats(s) if kind == "date" else [],
                 detected_outliers_hint=_outlier_hint(s, kind),
