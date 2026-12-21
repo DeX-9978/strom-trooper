@@ -88,6 +88,9 @@
         <button class="mid-tab" data-midtab="rules" role="tab" aria-selected="false">
           <svg><use href="#i-list"/></svg>Rules
         </button>
+        <button class="mid-tab" data-midtab="references" role="tab" aria-selected="false">
+          <svg><use href="#i-list"/></svg>References
+        </button>
         <button class="mid-tab" data-midtab="workflow" data-requires="workflow" disabled>
           <svg><use href="#i-flow"/></svg>Workflow
         </button>
@@ -156,6 +159,28 @@
               </div>
             </div>
           </div>
+        </section>
+
+        <!-- references panel -->
+        <section class="mid-panel hidden" id="panel-references">
+          <div class="card">
+            <div class="card-head">
+              <h3 class="card-title">Upload vocabulary</h3>
+            </div>
+            <div class="card-body">
+              <form id="reference-upload-form" class="vocab-upload-form">
+                <input type="text" id="reference-name" placeholder="Vocabulary name (e.g. hosts)" />
+                <input type="file" id="reference-file" accept=".csv,.txt" />
+                <button type="submit" class="btn btn-primary btn-xs">Upload</button>
+                <span id="reference-upload-status" class="muted"></span>
+              </form>
+              <p class="muted">CSV with a canonical column; an optional second
+                column holds pipe-separated aliases. Bind a vocabulary to a
+                dataset column so exploration can flag invalid or non-canonical
+                values.</p>
+            </div>
+          </div>
+          <div id="references-list"></div>
         </section>
 
         <!-- workflow panel -->
@@ -285,6 +310,7 @@
   <script src="js/explorer.js"></script>
   <script src="js/findings_panel.js"></script>
   <script src="js/provenance_panel.js"></script>
+  <script src="js/references.js"></script>
   <script src="js/app.js"></script>
 </body>
 </html>

@@ -15,6 +15,8 @@ const App = {
     Explorer.init();
     FindingsPanel.init();
     ProvenancePanel.init();
+    ReferencesPanel.init();
+    ReferencesPanel.render();
 
     document.querySelectorAll(".tab").forEach((tab) => {
       tab.addEventListener("click", () => this.switchTab(tab.dataset.tab));

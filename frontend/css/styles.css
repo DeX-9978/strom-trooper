@@ -632,6 +632,15 @@ textarea::placeholder { color: var(--text-muted); opacity: .7; }
 .chip-status.status-modified { background: var(--accent-soft); color: var(--accent); }
 .chip-status.status-reverted { background: var(--bg-4); color: var(--text-muted); }
 
+/* ── references panel (v2 Phase 3, Task 23) ─────────────── */
+
+.vocab-upload-form { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.vocab-upload-form input[type="text"] { flex: 1 1 160px; }
+.vocab-card { margin-top: 12px; }
+.vocab-bindings { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.vocab-bind-row { display: flex; gap: 6px; margin-top: 8px; }
+.vocab-bind-row input { flex: 1 1 120px; }
+
 /* ── provenance history ─────────────────────────────────── */
 
 .provenance { display: flex; flex-direction: column; gap: 12px; }

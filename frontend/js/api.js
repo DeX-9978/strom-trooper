@@ -79,4 +79,17 @@ const API = {
   getProvenance: (runId) => apiFetch(`/api/runs/${runId}/provenance`),
   revertEntry: (runId, entryId) =>
     apiFetch(`/api/runs/${runId}/provenance/${entryId}/revert`, { method: "POST" }),
+
+  /* ── Phase 3: references ──────────────────────────────────── */
+  uploadReference: (name, file) => {
+    const fd = new FormData();
+    fd.append("name", name);
+    fd.append("file", file);
+    return apiFetch("/api/references", { method: "POST", body: fd });
+  },
+  bindVocabToColumn: (vocabId, column) =>
+    apiFetch(`/api/references/${vocabId}/bind?column=${encodeURIComponent(column)}`, { method: "POST" }),
+  getReferences: () => apiFetch("/api/references"),
+  lookupValue: (vocabId, value) =>
+    apiFetch(`/api/references/${vocabId}/lookup?value=${encodeURIComponent(value)}`),
 };
