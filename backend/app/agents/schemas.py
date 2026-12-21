@@ -15,6 +15,10 @@ from pydantic import BaseModel, Field, ValidationError
 from app.ops.params import validate_params
 from app.ops.registry import OPERATION_NAMES
 
+# v2 curation-domain Finding (Task 4) — distinct from the v1 pipeline Finding
+# below; exposed on Findings as `curation_findings` to avoid a name clash.
+from app.curation.findings import Finding as CurationFinding
+
 OperationName = Literal[
     "trim_whitespace", "normalize_case", "normalize_unicode", "reformat_date", "parse_dates",
     "remove_null_rows", "fill_nulls", "drop_columns", "drop_duplicates", "normalize_units",
@@ -52,6 +56,9 @@ class Findings(BaseModel):
     findings: list[Finding] = Field(default_factory=list)
     summary: str = ""
     rules: list[str] = Field(default_factory=list)
+    # v2 curation findings (Task 4) — richer model with dual confidence and
+    # proposed corrections. Additive; existing `findings` shape unchanged.
+    curation_findings: list[CurationFinding] = Field(default_factory=list)
 
 
 class WorkflowStep(BaseModel):
