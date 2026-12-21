@@ -622,6 +622,7 @@ textarea::placeholder { color: var(--text-muted); opacity: .7; }
   font-weight: 600;
 }
 .chip-conf { background: var(--accent-soft); color: var(--accent); }
+.chip-info { background: var(--muted-soft, rgba(127, 127, 127, 0.15)); color: var(--muted, #666); font-size: 0.72rem; }
 .chip-status.status-open { background: var(--warn-soft); color: var(--warn); }
 .chip-status.status-accepted { background: var(--ok-soft); color: var(--ok); }
 .chip-status.status-applied { background: var(--ok-soft); color: var(--ok); }

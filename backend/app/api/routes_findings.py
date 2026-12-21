@@ -69,10 +69,18 @@ def list_findings(
     run_id: str,
     order: Literal["confidence"] = Query(default="confidence"),
 ):
-    """List v2 curation findings, sorted by issue_confidence then issue_type."""
+    """List v2 curation findings, highest review priority first.
+
+    Priority is the explicit ``review_priority`` score when set, otherwise
+    derived from issue confidence (``1 - issue_confidence``); ties break by
+    ``issue_type`` alphabetically. Matches ``ckm.prioritised_findings()``.
+    """
     store = _store(run_id)
     findings = store.list()
-    findings.sort(key=lambda f: (f.issue_confidence, f.issue_type))
+    findings.sort(key=lambda f: (
+        -(f.review_priority if f.review_priority is not None else 1.0 - f.issue_confidence),
+        f.issue_type,
+    ))
     return [f.model_dump() for f in findings]
 
 

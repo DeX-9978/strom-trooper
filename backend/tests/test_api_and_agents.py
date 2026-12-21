@@ -1248,3 +1248,58 @@ def test_explorer_generates_non_canonical_finding_for_alias(tmp_path):
     nc = [f for f in findings if f.issue_type == "non_canonical_value"]
     assert len(nc) >= 1
     assert nc[0].proposed_corrections[0].correction_confidence == 0.9
+
+
+# --- Task 24: review-priority sort on the findings endpoint -----------------
+
+
+@pytest.fixture
+def run_id_with_multiple_findings(client):
+    from app.curation.findings import Finding as CurationFinding
+    from app.curation.store import FindingStore
+    from app.core.config import get_settings
+
+    run_id = "run-priority"
+    client.post("/api/runs", json={"name": "priority-sort"})
+    store = FindingStore(run_id=run_id, base_dir=get_settings().data_dir)
+    store.add(CurationFinding(
+        id="F-1", column="host", issue_type="invalid_vocabulary_value",
+        issue_confidence=0.9, review_priority=0.9,
+    ))
+    store.add(CurationFinding(
+        id="F-2", column="city", issue_type="missing_value",
+        issue_confidence=0.2,
+    ))
+    store.add(CurationFinding(
+        id="F-3", column="city", issue_type="duplicate",
+        issue_confidence=0.5,
+    ))
+    store.add(CurationFinding(
+        id="F-4", column="city", issue_type="outlier",
+        issue_confidence=0.5,
+    ))
+    store.persist()
+    return run_id
+
+
+def test_findings_priority_order_uses_review_priority_over_confidence(
+    client, run_id_with_multiple_findings
+):
+    """A finding with low confidence but high review_priority must appear before
+    one with high confidence and no explicit priority."""
+    # F-1 (confidence=0.9, review_priority=0.9) vs F-2 (confidence=0.2, derived 0.8):
+    # F-1 first because its review_priority (0.9) > F-2's derived priority (0.8).
+    r = client.get(f"/api/runs/{run_id_with_multiple_findings}/curation-findings")
+    findings = r.json()
+    assert findings[0]["id"] == "F-1"
+
+
+def test_findings_confidence_tie_breaks_by_issue_type(
+    client, run_id_with_multiple_findings
+):
+    # Both findings have the same confidence and no review_priority:
+    # alphabetically earlier issue_type appears first.
+    r = client.get(f"/api/runs/{run_id_with_multiple_findings}/curation-findings")
+    findings = r.json()
+    types = [f["issue_type"] for f in findings if f["issue_confidence"] == 0.5]
+    assert types == sorted(types)
