@@ -12,17 +12,24 @@ import os
 import tempfile
 from pathlib import Path
 
+from app.curation.ckm_store import CKMStore
 from app.curation.findings import Correction, Finding
 
 
 class FindingStore:
-    """In-memory dict of findings keyed by id, persisted to a JSON file."""
+    """In-memory dict of findings keyed by id, persisted to a JSON file.
 
-    def __init__(self, run_id: str, base_dir: str):
+    When ``_ckm_store`` is set, the CKM is the canonical state: ``list()``
+    reads from it and every mutation is mirrored into it via the CKM's
+    explicit operations (v2 Phase 3, Task 18).
+    """
+
+    def __init__(self, run_id: str, base_dir: str, ckm_store: CKMStore | None = None):
         self.run_id = run_id
         self.base_dir = Path(base_dir)
         self.path = self.base_dir / "runs" / run_id / "findings.json"
         self._findings: dict[str, Finding] = {}
+        self._ckm_store: CKMStore | None = ckm_store
         if self.path.exists():
             self._load()
 
@@ -58,14 +65,45 @@ class FindingStore:
 
     # --- CRUD ----------------------------------------------------------------
 
+    def _sync_ckm(self, finding_id: str, **updates) -> None:
+        """Mirror a finding mutation into the CKM when one is attached."""
+        if self._ckm_store is None:
+            return
+        self._ckm_store.update(
+            lambda ckm: ckm.update_finding(finding_id, **updates)
+        )
+
     def add(self, finding: Finding) -> Finding:
         self._findings[finding.id] = finding
+        if self._ckm_store is not None:
+            self._ckm_store.update(
+                lambda ckm: (
+                    ckm.add_finding(finding)
+                    if ckm.get_finding(finding.id) is None
+                    else ckm.update_finding(
+                        finding.id,
+                        issue_confidence=finding.issue_confidence,
+                        observations=finding.observations,
+                        evidence=finding.evidence,
+                        review_priority=finding.review_priority,
+                        proposed_corrections=finding.proposed_corrections,
+                    )
+                )
+            )
         return finding
 
     def get(self, finding_id: str) -> Finding | None:
+        if self._ckm_store is not None:
+            ckm = self._ckm_store.load()
+            if ckm is not None:
+                return ckm.get_finding(finding_id)
         return self._findings.get(finding_id)
 
     def list(self) -> list[Finding]:
+        if self._ckm_store is not None:
+            ckm = self._ckm_store.load()
+            if ckm is not None:
+                return list(ckm.findings)
         return list(self._findings.values())
 
     # --- correction lifecycle --------------------------------------------------
@@ -87,6 +125,11 @@ class FindingStore:
                 c.status = "rejected"
         chosen.status = "accepted"
         finding.status = "accepted"
+        self._sync_ckm(
+            finding_id,
+            status="accepted",
+            proposed_corrections=finding.proposed_corrections,
+        )
         return finding
 
     def reject_correction(self, finding_id: str, correction_id: str) -> Finding:
@@ -96,6 +139,11 @@ class FindingStore:
         c.status = "rejected"
         if not any(x.status == "accepted" for x in finding.proposed_corrections):
             finding.status = "open"
+        self._sync_ckm(
+            finding_id,
+            status=finding.status,
+            proposed_corrections=finding.proposed_corrections,
+        )
         return finding
 
     def modify_correction(
@@ -109,6 +157,9 @@ class FindingStore:
             new_correction if c.id == correction_id else c
             for c in finding.proposed_corrections
         ]
+        self._sync_ckm(
+            finding_id, proposed_corrections=finding.proposed_corrections
+        )
         return finding
 
     def mark_applied(self, finding_id: str, correction_id: str) -> Finding:
@@ -117,14 +168,27 @@ class FindingStore:
         c = self._correction(finding, correction_id)
         c.status = "applied"
         finding.status = "applied"
+        self._sync_ckm(
+            finding_id,
+            status="applied",
+            proposed_corrections=finding.proposed_corrections,
+        )
         return finding
 
     def mark_intentional(self, finding_id: str) -> Finding:
         finding = self._findings[finding_id]
         finding.status = "intentional"
+        if self._ckm_store is not None:
+            self._ckm_store.update(
+                lambda ckm: ckm.resolve_finding(finding_id, "intentional")
+            )
         return finding
 
     def defer(self, finding_id: str) -> Finding:
         finding = self._findings[finding_id]
         finding.status = "deferred"
+        if self._ckm_store is not None:
+            self._ckm_store.update(
+                lambda ckm: ckm.resolve_finding(finding_id, "deferred")
+            )
         return finding

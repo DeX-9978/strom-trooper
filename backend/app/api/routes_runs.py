@@ -17,6 +17,8 @@ from fastapi.responses import Response, StreamingResponse
 
 from app.agents import orchestrator
 from app.agents.schemas import Findings, Workflow, WorkflowStep, validate_workflow
+from app.curation.ckm_store import CKMStore
+from app.curation.knowledge_model import CurationKnowledgeModel
 from app.curation.provenance import ProvenanceEntry, ProvenanceStore
 from app.curation.store import FindingStore
 from app.core.config import get_settings
@@ -137,6 +139,16 @@ async def create_run(payload: dict):
         df=df,
     )
     run_id = state["run_id"]
+    CKMStore(run_id=run_id, base_dir=get_settings().data_dir).save(
+        CurationKnowledgeModel(
+            run_id=run_id,
+            dataset_entity=payload.get("dataset_name") or dataset_id,
+            columns=[],
+            findings=[],
+            corrections=[],
+            curation_history=[],
+        )
+    )
     await _spawn(run_id, orchestrator.explore_and_plan, run_id)
     return {"run_id": run_id, "status": "exploring"}
 
@@ -144,6 +156,15 @@ async def create_run(payload: dict):
 @router.get("/{run_id}")
 def get_run(run_id: str):
     return _summary(_state_or_404(run_id))
+
+
+@router.get("/{run_id}/ckm")
+def get_ckm(run_id: str):
+    _state_or_404(run_id)
+    ckm = CKMStore(run_id=run_id, base_dir=get_settings().data_dir).load()
+    if ckm is None:
+        raise HTTPException(status_code=404, detail="No CKM for this run")
+    return ckm.model_dump()
 
 
 @router.get("/{run_id}/findings")
