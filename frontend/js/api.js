@@ -58,4 +58,25 @@ const API = {
   verify: (runId) => apiFetch(`/api/runs/${runId}/verify`, { method: "POST" }),
   logs: (runId, tail = 40) => apiFetch(`/api/logs/${runId}?tail=${tail}`),
   exportUrl: (runId, kind) => `/api/runs/${runId}/export/${kind}`,
+
+  /* ── Phase 2: curation UX ─────────────────────────────────── */
+  getProfile: (datasetId) => apiFetch(`/api/datasets/${datasetId}/profile`),
+
+  getFindings: (runId) => apiFetch(`/api/runs/${runId}/curation-findings`),
+  acceptCorrection: (runId, findingId, correctionId) =>
+    apiFetch(`/api/runs/${runId}/curation-findings/${findingId}/corrections/${correctionId}/accept`, { method: "POST" }),
+  rejectCorrection: (runId, findingId, correctionId) =>
+    apiFetch(`/api/runs/${runId}/curation-findings/${findingId}/corrections/${correctionId}/reject`, { method: "POST" }),
+  modifyCorrection: (runId, findingId, correctionId, correction) =>
+    apiFetch(`/api/runs/${runId}/curation-findings/${findingId}/corrections/${correctionId}`, { method: "PUT", body: correction }),
+  deferFinding: (runId, findingId) =>
+    apiFetch(`/api/runs/${runId}/curation-findings/${findingId}/defer`, { method: "POST" }),
+  markIntentional: (runId, findingId) =>
+    apiFetch(`/api/runs/${runId}/curation-findings/${findingId}/mark-intentional`, { method: "POST" }),
+  getCorrectionPreview: (runId, findingId, correctionId) =>
+    apiFetch(`/api/runs/${runId}/curation-findings/${findingId}/corrections/${correctionId}/preview`),
+
+  getProvenance: (runId) => apiFetch(`/api/runs/${runId}/provenance`),
+  revertEntry: (runId, entryId) =>
+    apiFetch(`/api/runs/${runId}/provenance/${entryId}/revert`, { method: "POST" }),
 };

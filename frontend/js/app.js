@@ -12,6 +12,9 @@ const App = {
     Workflow.init((session) => this.approve(session));
     Dataset.init((session, rules) => this.startRun(session, rules));
     SessionList.init((session) => this.selectSession(session));
+    Explorer.init();
+    FindingsPanel.init();
+    ProvenancePanel.init();
 
     document.querySelectorAll(".tab").forEach((tab) => {
       tab.addEventListener("click", () => this.switchTab(tab.dataset.tab));
@@ -107,6 +110,9 @@ const App = {
     this.markAwaiting(session?.stage || "idle", null);
     this.renderFindings(null);
     this.renderVerification(null);
+    FindingsPanel.render(null);
+    ProvenancePanel.render(null);
+    this.setMidTabEnabled("history", false);
     this.updateActionBanner(session?.stage || "idle", null);
     this.updatePipelineLog(session?.stage || "idle", null);
     this.drawReroute(0);
@@ -240,6 +246,12 @@ const App = {
     if (run.findings?.findings) this.renderFindings(run.findings);
     if (run.script_count !== undefined) Scripts.load(this.session.run_id);
     if (run.verification) this.renderVerification(run.verification);
+    if (["executed", "verifying", "done"].includes(status)) {
+      FindingsPanel.render(this.session.run_id);
+      ProvenancePanel.render(this.session.run_id).then(() => {
+        this.setMidTabEnabled("history", ProvenancePanel.entries.length > 0);
+      });
+    }
     this.drawReroute(this._replanCount);
     this.updateActionBanner(status, run);
     this.updatePipelineLog(status, run);
@@ -293,6 +305,9 @@ const App = {
     Scripts.load(null);
     this.renderFindings(null);
     this.renderVerification(null);
+    FindingsPanel.render(null);
+    ProvenancePanel.render(null);
+    this.setMidTabEnabled("history", false);
     this.updateActionBanner("idle", null);
     this.updatePipelineLog("idle", null);
     this.drawReroute(0);

@@ -76,6 +76,7 @@ const Dataset = {
     if (session?.dataset_id) {
       this.showDataset(session.dataset_name, session.dataset_rows);
       this.loadPreview();
+      Explorer.load(session);
     } else {
       this.previewWrap.classList.add("hidden");
       document.getElementById("dataset-meta").textContent = "";
@@ -125,6 +126,7 @@ const Dataset = {
       this.page = 1;
       this.showDataset(res.filename, res.rows);
       await this.loadPreview();
+      Explorer.load(this.session);
       this.syncRunButton();
       SessionList.refresh();
       toast(`Loaded ${res.rows.toLocaleString()} rows × ${res.columns.length} columns`, "ok");
